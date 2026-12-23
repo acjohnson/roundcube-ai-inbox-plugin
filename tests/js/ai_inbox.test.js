@@ -44,8 +44,11 @@ function setup(t, { env = {}, uid = '5', listed = ['5', '6'] } = {}) {
   window.focus = () => {}; // not implemented by jsdom
   scripts.forEach((s) => window.eval(s));
   const rcmail = window.eval('window.rcmail = new rcube_webmail(); rcmail');
+  rcmail.task = 'mail'; // init() isn't run
   Object.assign(rcmail.env, {
     task: 'mail', comm_path: './?_task=mail', mailbox: 'INBOX', contentframe: 'messagecontframe', messages: {},
+    // as app.js sets it on the mail page
+    message_commands: ['reply', 'reply-all', 'open', 'move', 'copy', 'delete', 'mark', 'forward', 'forward-inline', 'forward-attachment'],
   }, env);
 
   Object.assign(rcmail.env.messages, Object.fromEntries(listed.map((id) => [id, {}])));
@@ -167,7 +170,7 @@ test('the toolbar acts on the previewed message, never on the one selected befor
   w.clickItem();
   w.located(3, 'Archive');
   assert.deepEqual(Array.from(w.list.get_selection()), []);
-  assert.deepEqual(enabled(), ['reply', 'open']);
+  assert.deepEqual(enabled(), ['reply', 'open', 'delete', 'move', 'forward']);
   const compose = [];
   w.rcmail.open_compose_step = (url) => compose.push([url._reply_uid, url._mbox]);
   w.rcmail.command('reply');
@@ -179,6 +182,91 @@ test('the toolbar acts on the previewed message, never on the one selected befor
   assert.deepEqual(enabled(), ['reply', 'open', 'delete', 'move', 'forward']);
   w.list.clear_selection();
   assert.equal(w.rcmail.get_single_uid(), null);
+  assert.deepEqual(enabled(), []);
+});
+
+// Shows an email from another folder, after the user had selected all
+function preview(t, folder = 'Archive', env = {}) {
+  const w = setup(t, { env: { trash_mailbox: 'Trash', drafts_mailbox: 'Drafts', delimiter: '/', ...env } });
+  w.rcmail.enable_command('select-all', true);
+  w.rcmail.command('select-all');
+  assert.equal(w.rcmail.select_all_mode, true);
+  w.clickItem();
+  w.located(3, folder);
+  w.run = (command, arg, event) => {
+    w.requests.length = 0;
+    w.rcmail.command(command, arg, null, event);
+    return w.requests.map(({ url, data }) => {
+      assert.deepEqual(Array.from(data._uid), [`3-${folder}`]);
+      assert.equal(data._mbox, 'INBOX'); // the list the reply is about
+      return [/_action=(\w+)/.exec(url)[1], data._target_mbox || data._flag];
+    });
+  };
+  w.refreshed = 0;
+  w.rcmail.refresh_list = () => { w.refreshed += 1; };
+  return w;
+}
+
+test('forwards the previewed message, not the list selection', (t) => {
+  for (const [command, arg, preference, attachment] of [
+    ['forward', '', 0, undefined], ['forward', '', 1, 1],
+    ['forward-inline', 'sub', 1, undefined], ['forward-attachment', 'sub', 0, 1],
+  ]) {
+    const w = preview(t, 'Archive', { forward_attachment: preference });
+    const compose = [];
+    w.rcmail.open_compose_step = (url) => compose.push([url._forward_uid, url._mbox, url._attachment]);
+    w.run(command, arg);
+    assert.deepEqual(compose, [[3, 'Archive', attachment]]);
+  }
+});
+
+test('marks, copies and moves only the previewed message', (t) => {
+  const w = preview(t, 'Bills, 2026');
+  assert.deepEqual(w.run('mark', 'unread'), [['mark', 'unread']]);
+  assert.deepEqual(w.run('copy', 'INBOX'), [['copy', 'INBOX']]);
+  assert.deepEqual(w.run('move', 'Bills, 2026'), []);
+  assert.ok(w.rcmail.commands.delete);
+
+  // The button asks for a folder
+  const event = new w.doc.defaultView.MouseEvent('click');
+  w.rcmail.folder_selector = (e, done) => { assert.equal(e, event); done('INBOX'); };
+  assert.deepEqual(w.run('move', '', event), [['move', 'INBOX']]);
+  // It is gone from the pane, and the list reloads once the server is done
+  assert.equal(w.rcmail.get_single_uid(), null);
+  assert.ok(!w.rcmail.commands.delete);
+  assert.equal(w.refreshed, 0);
+  w.requests[0].success({ action: 'move' });
+  assert.equal(w.refreshed, 1);
+});
+
+test('deletes only the previewed message, by the same rules as Roundcube', (t) => {
+  assert.deepEqual(preview(t).run('delete'), [['move', 'Trash']]);
+  assert.deepEqual(preview(t, 'Trash').run('delete'), [['delete', undefined]]);
+  assert.deepEqual(preview(t, 'Archive', { trash_mailbox: null }).run('delete'), [['delete', undefined]]);
+  assert.deepEqual(preview(t, 'Junk', { junk_mailbox: 'Junk' }).run('delete'), [['move', 'Trash']]);
+  assert.deepEqual(preview(t, 'Junk', { junk_mailbox: 'Junk', delete_junk: true }).run('delete'), [['delete', undefined]]);
+  assert.deepEqual(preview(t, 'Archive', { flag_for_deletion: true, skip_deleted: true }).run('delete'), [['mark', 'delete']]);
+
+  const w = preview(t);
+  let confirm;
+  w.rcmail.confirm_dialog = (text, button, done) => { confirm = done; };
+  const shift = new w.doc.defaultView.MouseEvent('click', { shiftKey: true });
+  assert.deepEqual(w.run('delete', '', shift), []);
+  confirm();
+  assert.match(w.requests[0].url, /_action=delete/);
+});
+
+test('a selected message is still handled by Roundcube itself', (t) => {
+  const w = preview(t);
+  w.list.select('6');
+  w.requests.length = 0;
+  w.rcmail.command('move', 'Archive');
+  assert.equal(w.requests[0].data._uid, '6');
+});
+
+test('drafts cannot be answered or forwarded', (t) => {
+  const w = preview(t, 'Drafts');
+  assert.deepEqual(['reply', 'forward', 'delete'].filter((c) => w.rcmail.commands[c]), ['delete']);
 });
 
 test('opens the full message when there is no preview pane', (t) => {
