@@ -9,6 +9,7 @@
   height: 6px;
   margin: -8px -12px 0;
   cursor: ns-resize;
+  touch-action: none;
 }
 
 .ai-inbox-header {
@@ -72,6 +73,7 @@
 .ai-inbox-widget.collapsed .ai-inbox-body {
   height: 0 !important;
   overflow: hidden;
+  visibility: hidden; /* also out of reach of the Tab key */
 }
 
 .ai-inbox-loading,
@@ -189,14 +191,71 @@ html.dark-mode .ai-inbox-overdue .ai-inbox-item-due {
   cursor: pointer;
 }
 
+.ai-inbox-widget .ai-inbox-item button.ai-inbox-item-title {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+
+.ai-inbox-widget .ai-inbox-header:focus-visible,
+.ai-inbox-widget .ai-inbox-resize-handle:focus-visible,
+.ai-inbox-widget .ai-inbox-body button:focus-visible {
+  outline: 2px solid #37beff;
+  outline-offset: -1px;
+}
+
+.ai-inbox-item-snooze {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 4px;
+  cursor: default;
+}
+
+.ai-inbox-item-snooze[hidden] {
+  display: none;
+}
+
+.ai-inbox-widget .ai-inbox-item-snooze input {
+  width: 120px;
+  height: auto;
+  padding: 1px 4px;
+  border: 1px solid rgba(128, 128, 128, 0.5);
+  background: none;
+  font-size: 12px;
+  color: inherit;
+}
+
+html.dark-mode .ai-inbox-item-snooze input {
+  color-scheme: dark;
+}
+
+.ai-inbox-item-note:not(:empty) {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  font-style: italic;
+}
+
+/* The snoozed section isn't about finished items */
+.ai-inbox-snoozed .ai-inbox-item.resolved .ai-inbox-item-title {
+  text-decoration: none;
+}
+
 .ai-inbox-widget .ai-inbox-body .ai-inbox-more {
+  display: block;
   margin: 0 0 10px;
   font-size: 12px;
 }
 
 /* Undo replaces Done and Dismiss once an item is resolved */
-.ai-inbox-item:not(.resolved) .ai-inbox-action[data-status="active"],
-.ai-inbox-item.resolved .ai-inbox-action:not([data-status="active"]) {
+.ai-inbox-item:not(.resolved) .ai-inbox-item-actions [data-status="active"],
+.ai-inbox-item.resolved .ai-inbox-item-actions :not([data-status="active"]) {
   display: none;
 }
 

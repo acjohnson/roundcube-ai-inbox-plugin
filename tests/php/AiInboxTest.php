@@ -22,6 +22,7 @@ class AiInboxTest extends TestCase
         $this->exec('CREATE TABLE users (user_id INTEGER PRIMARY KEY, preferences TEXT, language TEXT)');
         $this->exec('INSERT INTO users (user_id, preferences) VALUES (1, ?), (2, ?)', serialize(['skin' => 'elastic']), '');
         $this->createTables(true);
+        $_SESSION['language'] = 'en_US';
         $this->login(self::ALICE, 'alice@example.com');
         $this->configure(null);
         rcube::get_instance()->config->set('timezone', 'UTC');
@@ -71,7 +72,7 @@ class AiInboxTest extends TestCase
         $this->insert('ai_inbox_runs', $row + [
             'user_id' => self::ALICE,
             'started_at' => '2026-01-01 00:00:00',
-            'finished_at' => date('Y-m-d H:i:s', time() - 7230),
+            'finished_at' => gmdate('Y-m-d H:i:s', time() - 7230),
         ]);
     }
 
@@ -86,10 +87,22 @@ class AiInboxTest extends TestCase
         rcube::get_instance()->config->set('ai_inbox_single_user', $single_user);
     }
 
-    private function render($content = self::PAGE, $template = 'mail')
+    private function plugin()
     {
         $plugin = new ai_inbox(rcube_plugin_api::get_instance());
-        return $plugin->render_page(['template' => $template, 'content' => $content, 'write' => true])['content'];
+        // What add_texts() does, but it needs the plugin in Roundcube's own plugins directory
+        $texts = rcube::read_localization_file(dirname(__DIR__, 2) . '/localization/en_US.inc');
+        foreach ($texts as $name => $text) {
+            $texts["ai_inbox.$name"] = $text;
+            unset($texts[$name]);
+        }
+        rcube::get_instance()->load_language(null, $texts);
+        return $plugin;
+    }
+
+    private function render($content = self::PAGE, $template = 'mail')
+    {
+        return $this->plugin()->render_page(['template' => $template, 'content' => $content, 'write' => true])['content'];
     }
 
     // --- Who sees what
@@ -186,7 +199,7 @@ class AiInboxTest extends TestCase
         $this->assertStringNotContainsString('<script', $html);
         $this->assertStringNotContainsString('onerror="', $html);
         // Three texts, and the title again in the label of each button
-        $this->assertSame(6, substr_count($html, '&lt;img'));
+        $this->assertSame(10, substr_count($html, '&lt;img'));
     }
 
     // --- Due dates
@@ -303,7 +316,7 @@ class AiInboxTest extends TestCase
         };
         $rcube = rcube::get_instance();
         $rcube->output = $output;
-        (new ai_inbox(rcube_plugin_api::get_instance()))->$handler([]);
+        $this->plugin()->$handler([]);
         $rcube->output = null;
         $_POST = $_GET = [];
         return $output->sent;
@@ -323,7 +336,7 @@ class AiInboxTest extends TestCase
         $this->item(['id' => 8, 'title' => 'Untouched']);
 
         $sent = $this->update(7, $status);
-        $this->assertSame([['plugin.ai_inbox_updated', ['id' => 7, 'status' => $status]], ['send']], $sent);
+        $this->assertSame([['plugin.ai_inbox_updated', ['id' => 7, 'status' => $status, 'note' => '']], ['send']], $sent);
         $this->assertSame($status, $this->status(7));
         $this->assertSame('active', $this->status(8));
         $this->assertStringNotContainsString('Mine', $this->render());
@@ -375,6 +388,100 @@ class AiInboxTest extends TestCase
         // Roundcube's CSRF check doesn't cover GET
         $this->assertSame([['error'], ['send']], $this->update(7, 'completed', 'GET'));
         $this->assertSame('active', $this->status(7));
+    }
+
+    // --- Snooze
+
+    private function snooze($id, $until)
+    {
+        return $this->request('update_item', ['_id' => (string) $id, '_status' => 'snoozed', '_until' => $until]);
+    }
+
+    public function test_a_snoozed_item_is_hidden_until_its_date_and_says_so()
+    {
+        rcube::get_instance()->config->set('date_format', 'd.m.Y');
+        $this->item(['id' => 7, 'title' => 'Sleepy']);
+        $this->item(['id' => 8, 'title' => 'Awake']);
+        $until = $this->dueIn(3);
+        $note = 'Snoozed until ' . date('d.m.Y', strtotime($until));
+        $this->assertSame(['id' => 7, 'status' => 'snoozed', 'note' => $note], $this->snooze(7, $until)[0][1]);
+
+        // The worker must still see it as an open item
+        $this->assertSame('active', $this->status(7));
+        $this->login(self::ALICE, 'alice@example.com'); // read the saved preferences
+        $html = $this->render();
+        $this->assertStringNotContainsString('Sleepy', $html);
+        $this->assertStringContainsString('Awake', $html);
+        $this->assertStringContainsString('>Show 1 snoozed</button>', $html);
+
+        // In place with Undo while the page stays open, or in its own section on request
+        $this->assertMatchesRegularExpression("/>Today<.*resolved\" data-id=\"7\".*$note/s", $this->refresh(['_ai_inbox_keep' => '7']));
+        $html = $this->refresh(['_ai_inbox_snoozed' => '1']);
+        $this->assertMatchesRegularExpression("/>Snoozed<.*Sleepy.*$note/s", $html);
+        $this->assertStringNotContainsString('Show 1 snoozed', $html);
+
+        $this->update(7, 'active');
+        $this->login(self::ALICE, 'alice@example.com');
+        $this->assertStringContainsString('Sleepy', $this->render());
+        $this->assertArrayNotHasKey('ai_inbox_snoozed', rcube::get_instance()->user->get_prefs());
+    }
+
+    public function test_a_snoozed_item_returns_on_its_date()
+    {
+        $this->item(['id' => 7, 'title' => 'Sleepy']);
+        rcube::get_instance()->user->save_prefs(['ai_inbox_snoozed' => [7 => $this->dueIn(0), 8 => $this->dueIn(-2)]], true);
+        $html = $this->render();
+        $this->assertStringContainsString('Sleepy', $html);
+        $this->assertStringNotContainsString('ai-inbox-item resolved', $html);
+
+        // Past ones are dropped from the preferences
+        $this->item(['id' => 9]);
+        $this->snooze(9, $this->dueIn(1));
+        $this->assertSame([9 => $this->dueIn(1)], rcube::get_instance()->user->get_prefs()['ai_inbox_snoozed']);
+    }
+
+    public function test_snooze_choices_start_hidden()
+    {
+        $this->item();
+        $html = $this->render();
+        $this->assertMatchesRegularExpression('/<div class="ai-inbox-item-snooze" hidden/', $html);
+        $this->assertSame(2, substr_count($html, 'min="' . $this->dueIn(1)) + substr_count($html, 'data-until="' . $this->dueIn(7)));
+    }
+
+    public function test_an_invalid_snooze_changes_nothing()
+    {
+        $this->item(['id' => 7]);
+        $this->item(['id' => 8, 'user_id' => self::BOB]);
+        foreach ([[7, ''], [7, 'soon'], [7, $this->dueIn(0)], [7, '2099-02-31'], [8, $this->dueIn(2)], [99, $this->dueIn(2)]] as [$id, $until]) {
+            $this->assertSame([['error'], ['send']], $this->snooze($id, $until));
+        }
+        $this->assertArrayNotHasKey('ai_inbox_snoozed', rcube::get_instance()->user->get_prefs());
+    }
+
+    // --- Languages
+
+    public function test_texts_can_be_translated_and_are_escaped()
+    {
+        $this->item();
+        $plugin = $this->plugin();
+        rcube::get_instance()->load_language(null, [], ['ai_inbox.today' => 'Heute <b>', 'ai_inbox.done' => 'Erledigt "ja"']);
+        $html = $plugin->render_page(['template' => 'mail', 'content' => self::PAGE])['content'];
+        rcube::get_instance()->load_language(null, [], ['ai_inbox.today' => 'Today', 'ai_inbox.done' => 'Done']);
+        $this->assertStringContainsString('>Heute &lt;b&gt;</div>', $html);
+        $this->assertStringContainsString('>Erledigt &quot;ja&quot;</button>', $html);
+    }
+
+    public function test_every_text_used_exists()
+    {
+        $labels = $messages = [];
+        require dirname(__DIR__, 2) . '/localization/en_US.inc';
+        $this->item(['due_date' => '2020-01-01', 'source_uid' => '1']);
+        $this->finishedRun(['error' => 'x']);
+        // A missing text would be shown as [name]
+        $this->assertDoesNotMatchRegularExpression('/\[[a-z_]+\]/', $this->render());
+        preg_match_all('/(?:gettext|label|button)\\(\'([a-z_]+)\'[,)]/', file_get_contents(dirname(__DIR__, 2) . '/ai_inbox.php'), $m);
+        $this->assertGreaterThan(10, count($m[1]));
+        $this->assertSame([], array_diff($m[1], array_keys($labels + $messages)));
     }
 
     // --- Refresh
@@ -450,6 +557,8 @@ class AiInboxTest extends TestCase
         rcube::get_instance()->storage = new class($folders) {
             public $folders;
             public $criteria = [];
+            private $options = [];
+            public function set_options($options) { $this->options = $options; }
             public function __construct($folders) { $this->folders = $folders; }
             public function list_folders() { return array_keys($this->folders); }
             public function get_message_headers($uid, $folder, $force)
@@ -458,8 +567,12 @@ class AiInboxTest extends TestCase
                     return false;
                 }
                 $headers = new rcube_message_header();
+                $headers->messageID = "mid:$uid";
                 foreach ($this->folders[$folder][$uid] as $name => $value) {
-                    $headers->$name = $value;
+                    // Like Roundcube, which only fetches this one on request
+                    if ($name != 'messageID' || ($this->options['fetch_headers'] ?? '') == 'MESSAGE-ID') {
+                        $headers->$name = $value;
+                    }
                 }
                 return $headers;
             }
@@ -587,6 +700,27 @@ class AiInboxTest extends TestCase
         $this->assertSame('error', $this->locate());
     }
 
+    public function test_message_id_finds_a_moved_email_whatever_else_differs()
+    {
+        $this->exec('ALTER TABLE ai_inbox_emails ADD COLUMN message_id TEXT');
+        $this->processedEmail(['message_id' => ' <a"b@x>', 'date' => null]);
+        $wrong = $this->email(['messageID' => '<other@x>']);
+        $storage = $this->mail(['INBOX' => [], 'A' => [1 => $wrong], 'B' => [2 => ['messageID' => '<a"b@x>', 'subject' => 'x', 'from' => 'y', 'date' => null]]]);
+        $this->assertSame([2, 'B'], $this->locate());
+        $this->assertSame('UNDELETED HEADER MESSAGE-ID "<a\\"b@x>"', $storage->criteria[0]);
+    }
+
+    public function test_message_id_tells_apart_emails_that_otherwise_match()
+    {
+        $this->exec('ALTER TABLE ai_inbox_emails ADD COLUMN message_id TEXT');
+        $this->processedEmail(['message_id' => '<a@x>']);
+        $this->mail(['INBOX' => [], 'A' => [1 => $this->email(['messageID' => '<b@x>'])]]);
+        $this->assertSame('error', $this->locate());
+        // An email without the header is still found the old way
+        $this->mail(['INBOX' => [], 'A' => [1 => $this->email()]]);
+        $this->assertSame([1, 'A'], $this->locate());
+    }
+
     public function test_another_users_email_cannot_be_located()
     {
         $this->processedEmail(['user_id' => self::BOB]);
@@ -638,12 +772,23 @@ class AiInboxTest extends TestCase
         $this->assertStringNotContainsString('llm.internal', $html);
     }
 
+    public function test_relative_time_uses_the_database_clock()
+    {
+        // As if the database were in another timezone than PHP
+        $this->exec("INSERT INTO ai_inbox_runs (user_id, started_at, finished_at) VALUES (1, '2026-01-01', datetime('now', '-5 minutes', '-10 seconds'))");
+        $timezone = date_default_timezone_get();
+        date_default_timezone_set('America/Chicago');
+        $html = $this->render();
+        date_default_timezone_set($timezone);
+        $this->assertStringContainsString('>5m ago</span>', $html);
+    }
+
     /**
      * @dataProvider ages
      */
     public function test_relative_time($seconds, $expected)
     {
-        $this->finishedRun(['finished_at' => date('Y-m-d H:i:s', time() - $seconds)]);
+        $this->finishedRun(['finished_at' => gmdate('Y-m-d H:i:s', time() - $seconds)]);
         $this->assertStringContainsString(">$expected</span>", $this->render());
     }
 
