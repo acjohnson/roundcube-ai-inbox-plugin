@@ -1,0 +1,3 @@
+<?php
+// AI Inbox plugin configuration
+// No additional configuration needed - data is read from the shared database.

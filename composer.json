@@ -1,0 +1,34 @@
+{
+  "name": "acjohnson/ai_inbox",
+  "type": "roundcube-plugin",
+  "description": "AI Inbox - displays LLM-generated action items from email in the Roundcube sidebar",
+  "keywords": [
+    "ai",
+    "inbox",
+    "llm",
+    "action-items"
+  ],
+  "homepage": "https://github.com/acjohnson/roundcube-ai-inbox-plugin",
+  "license": "MIT",
+  "authors": [
+    {
+      "name": "Aaron Johnson",
+      "email": "1386238+acjohnson@users.noreply.github.com"
+    }
+  ],
+  "repositories": [
+    {
+      "type": "composer",
+      "url": "https://plugins.roundcube.net"
+    }
+  ],
+  "require": {
+    "php": ">=7.4",
+    "roundcube/plugin-installer": ">=0.1.2"
+  },
+  "extra": {
+    "roundcube": {
+      "min-version": "1.5"
+    }
+  }
+}
