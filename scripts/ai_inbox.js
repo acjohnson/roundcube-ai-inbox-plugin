@@ -1,39 +1,30 @@
 (function () {
   'use strict';
 
-  function loadItems() {
-    if (typeof rcmail === 'undefined') return;
-
-    rcmail.set_command_status('ai_inbox', true);
-    rcmail.command('plugin.ai_inbox.get_items', { _func: renderItems });
-  }
-
-  function renderItems(data) {
-    var body = document.getElementById('ai-inbox-body');
-    if (!body) return;
-
-    if (data && data.content) {
-      body.innerHTML = data.content;
-    } else {
-      body.innerHTML = '<div class="ai-inbox-empty">No action items</div>';
-    }
-  }
-
   function init() {
-    if (typeof rcmail === 'undefined') return;
+    var widget = document.getElementById('ai-inbox-widget');
+    if (!widget) return;
 
-    // Load items when the mailbox view is shown
-    rcmail.addEventListener('init', function () {
-      if (rcmail.env.task === 'mailbox') {
-        loadItems();
-      }
-    });
+    // Collapse/expand toggle
+    var header = widget.querySelector('.ai-inbox-header');
+    if (header) {
+      header.addEventListener('click', function (e) {
+        // Don't toggle if clicking on a link inside the header
+        if (e.target.closest('a')) return;
+        widget.classList.toggle('collapsed');
+      });
+    }
 
-    // Also load when switching to mailbox task
-    rcmail.addEventListener('taskchange', function (ev) {
-      if (ev.task === 'mailbox') {
-        loadItems();
-      }
+    // Click-to-open-email
+    var items = widget.querySelectorAll('.ai-inbox-item[data-uid]');
+    items.forEach(function (item) {
+      item.addEventListener('click', function () {
+        var uid = item.getAttribute('data-uid');
+        var folder = item.getAttribute('data-folder') || 'INBOX';
+        if (typeof rcmail !== 'undefined' && uid) {
+          rcmail.select_message(uid, { folder: folder });
+        }
+      });
     });
   }
 

@@ -18,6 +18,7 @@ class ai_inbox extends rcube_plugin
     {
         $this->add_hook('render_page', [$this, 'render_page']);
         $this->include_stylesheet('styles/ai_inbox.css');
+        $this->include_script('scripts/ai_inbox.js');
     }
 
     /**
@@ -53,7 +54,7 @@ class ai_inbox extends rcube_plugin
     {
         $db = rcube::get_instance()->db;
         $result = $db->query(
-            "SELECT id, title, description, due_bucket, status, source_subject, updated_at
+            "SELECT id, title, description, due_bucket, status, source_uid, source_folder, source_subject, updated_at
              FROM ai_inbox_items
              WHERE status = 'active'
              ORDER BY
@@ -89,13 +90,17 @@ class ai_inbox extends rcube_plugin
         $header = html::div(
             ['class' => 'ai-inbox-header'],
             html::span(['class' => 'ai-inbox-title'], 'AI Inbox')
-            . ($last_run && $last_run['finished_at']
-                ? html::span(['class' => 'ai-inbox-updated'], $this->relative_time($last_run['finished_at']))
-                : '')
+            . html::span(
+                ['class' => 'ai-inbox-header-right'],
+                ($last_run && $last_run['finished_at']
+                    ? html::span(['class' => 'ai-inbox-updated'], $this->relative_time($last_run['finished_at']))
+                    : '')
+                . html::span(['class' => 'ai-inbox-toggle', 'title' => 'Collapse/Expand'], '▾')
+            )
         );
 
         if (empty($items)) {
-            return $header . html::div(['class' => 'ai-inbox-empty'], 'No action items');
+            return $header . html::div(['class' => 'ai-inbox-body'], html::div(['class' => 'ai-inbox-empty'], 'No action items'));
         }
 
         $buckets = ['today' => 'Today', 'tomorrow' => 'Tomorrow', 'this_week' => 'This Week', 'other' => 'Other'];
@@ -108,7 +113,7 @@ class ai_inbox extends rcube_plugin
             $grouped[$bucket][] = $item;
         }
 
-        $html = $header;
+        $body = '';
         foreach ($buckets as $key => $label) {
             if (empty($grouped[$key])) {
                 continue;
@@ -116,9 +121,17 @@ class ai_inbox extends rcube_plugin
 
             $list = '';
             foreach ($grouped[$key] as $item) {
+                $attrs = ['class' => 'ai-inbox-item', 'data-id' => (int) $item['id']];
+                if (!empty($item['source_uid'])) {
+                    $attrs['data-uid'] = $item['source_uid'];
+                }
+                if (!empty($item['source_folder'])) {
+                    $attrs['data-folder'] = $item['source_folder'];
+                }
+
                 $list .= html::tag(
                     'li',
-                    ['class' => 'ai-inbox-item', 'data-id' => (int) $item['id']],
+                    $attrs,
                     html::span(['class' => 'ai-inbox-item-title'], $this->esc($item['title']))
                     . (!empty($item['description'])
                         ? html::span(['class' => 'ai-inbox-item-desc'], $this->esc($item['description']))
@@ -129,14 +142,14 @@ class ai_inbox extends rcube_plugin
                 );
             }
 
-            $html .= html::div(
+            $body .= html::div(
                 ['class' => 'ai-inbox-section'],
                 html::div(['class' => 'ai-inbox-section-title'], $this->esc($label))
                 . html::tag('ul', ['class' => 'ai-inbox-list'], $list)
             );
         }
 
-        return $html;
+        return $header . html::div(['class' => 'ai-inbox-body'], $body);
     }
 
     private function relative_time($datetime)
