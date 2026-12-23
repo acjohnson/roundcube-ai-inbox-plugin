@@ -24,7 +24,7 @@ const scripts = [
 ].map(read);
 const widgetScript = read(path.join(root, 'scripts/ai_inbox.js'));
 
-function setup(t, { env = {}, uid = '5', listed = ['5', '6'] } = {}) {
+function setup(t, { env = {}, uid = '5', listed = ['5', '6'], saved } = {}) {
   const dom = new JSDOM(`<!DOCTYPE html><body>
     <div id="messagelist-content"><table id="messagelist"><thead><tr><th>Subject</th></tr></thead><tbody>
       ${listed.map((id) => `<tr id="rcmrow${id}"><td class="subject">m</td></tr>`).join('')}
@@ -80,6 +80,7 @@ function setup(t, { env = {}, uid = '5', listed = ['5', '6'] } = {}) {
   const reply = (command, data, request = requests.pop()) => request.success({ action: 'plugin.x', callbacks: [[command, data]] });
   const located = (uid, folder, request) => reply('plugin.ai_inbox_located', { id: 7, uid, folder }, request);
 
+  if (saved) window.localStorage.setItem('roundcube.anonymous.ai_inbox', JSON.stringify(saved));
   window.eval(widgetScript);
   const doc = window.document;
   // The script waits for DOMContentLoaded if the document is still loading
@@ -345,4 +346,95 @@ test('an item changes only once the server confirms, and Undo brings it back', (
   reply('active');
   assert.ok(!item.classList.contains('resolved'));
   assert.equal(w.doc.activeElement, done);
+});
+
+const page = (items, time = '2h ago') => `<div class="ai-inbox-resize-handle"></div><div class="ai-inbox-header">${time}</div><div class="ai-inbox-body">${items}</div>`;
+const row = (id, title) => `<li class="ai-inbox-item" data-id="${id}"><span>${title}</span><button class="ai-inbox-action" data-status="completed">Done</button></li>`;
+
+// Roundcube's own check for new mail
+function check(w, how = 'refresh') {
+  w.rcmail.env.lastrefresh = new Date();
+  w.rcmail.set_busy(false);
+  w.rcmail[how]();
+  const request = w.requests.pop();
+  return { data: request.data, answer: (html, number = request.data._ai_inbox) => w.reply('plugin.ai_inbox_refreshed', { request: number, html }, request) };
+}
+
+test('the list updates with each mail check, keeping focus, scroll position and height', (t) => {
+  const w = setup(t);
+  const body = w.q('.ai-inbox-body');
+  for (const how of ['refresh', 'checkmail']) {
+    body.style.height = '200px';
+    w.q('[data-id="7"] [data-status="completed"]').focus();
+    body.scrollTop = 40;
+    check(w, how).answer(page(row(8, how) + row(7, 'Task'), 'just now'));
+    assert.equal(w.q('.ai-inbox-item span').textContent, how);
+    assert.equal(w.q('.ai-inbox-header').textContent, 'just now');
+    assert.equal(w.doc.activeElement, w.q('[data-id="7"] button'));
+    assert.equal(body.scrollTop, 40);
+    assert.equal(body.style.height, '200px');
+    w.doc.activeElement.blur();
+  }
+  // Nothing is replaced if nothing changed
+  const item = w.q('.ai-inbox-item');
+  check(w).answer(page(row(8, 'checkmail') + row(7, 'Task'), '1m ago'));
+  assert.equal(w.q('.ai-inbox-item'), item);
+  assert.equal(w.q('.ai-inbox-header').textContent, '1m ago');
+  // The header still works
+  w.mouse(w.q('.ai-inbox-header'), 'click');
+  assert.ok(w.widget.classList.contains('collapsed'));
+});
+
+test('an update from before a status change is ignored, and resolved items are asked for again', (t) => {
+  const w = setup(t);
+  const early = check(w);
+  assert.equal(early.data._ai_inbox_keep, '');
+  w.mouse(w.q('[data-status="completed"]'), 'click');
+  const update = w.requests.pop();
+  early.answer(page(row(8, 'Old answer')));
+  const between = check(w);
+  assert.equal(between.data._ai_inbox_keep, '7');
+  w.reply('plugin.ai_inbox_updated', { id: 7, status: 'completed' }, update);
+  between.answer(page(row(8, 'Old answer')));
+  assert.equal(w.q('.ai-inbox-item span').textContent, 'Task');
+  assert.ok(w.q('.ai-inbox-item').classList.contains('resolved'));
+
+  check(w).answer(page(row(8, 'New')));
+  assert.equal(w.q('.ai-inbox-item span').textContent, 'New');
+});
+
+test('"Show more" loads the rest and later updates keep it', (t) => {
+  const w = setup(t);
+  const first = check(w);
+  assert.equal(first.data._ai_inbox_all, undefined);
+  first.answer(page(row(7, 'Task') + '<button class="ai-inbox-more">Show 9 more</button>'));
+  w.mouse(w.q('.ai-inbox-more'), 'click');
+  const request = w.requests.pop();
+  assert.equal(request.type, 'POST');
+  assert.match(request.url, /_action=plugin\.ai_inbox\.refresh/);
+  assert.equal(request.data._ai_inbox_all, 1);
+  w.reply('plugin.ai_inbox_refreshed', { request: request.data._ai_inbox, html: page(row(7, 'Task') + row(8, 'Rest')) }, request);
+  assert.equal(w.doc.querySelectorAll('.ai-inbox-item').length, 2);
+  assert.equal(check(w).data._ai_inbox_all, 1);
+});
+
+test('height and collapsed state are remembered', (t) => {
+  const stored = (w) => JSON.parse(w.doc.defaultView.localStorage.getItem('roundcube.anonymous.ai_inbox'));
+  let w = setup(t);
+  assert.ok(!w.widget.classList.contains('collapsed'));
+  assert.equal(w.q('.ai-inbox-body').style.height, '');
+  Object.defineProperty(w.q('.ai-inbox-body'), 'offsetHeight', { value: 300 });
+  w.mouse(w.q('.ai-inbox-resize-handle'), 'mousedown', 500);
+  w.mouse(w.q('.ai-inbox-resize-handle'), 'mousemove', 400);
+  w.mouse(w.q('.ai-inbox-resize-handle'), 'mouseup', 400);
+  assert.deepEqual(stored(w), { height: 400, collapsed: false });
+  w.mouse(w.q('.ai-inbox-header'), 'click');
+  assert.deepEqual(stored(w), { height: 400, collapsed: true });
+
+  w = setup(t, { saved: stored(w) });
+  assert.ok(w.widget.classList.contains('collapsed'));
+  assert.equal(w.q('.ai-inbox-body').style.height, '400px');
+  assert.ok(!w.widget.classList.contains('no-animation'));
+  w = setup(t, { saved: { height: 9999, collapsed: false } });
+  assert.equal(w.q('.ai-inbox-body').style.height, '600px');
 });

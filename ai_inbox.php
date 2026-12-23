@@ -17,11 +17,19 @@ class ai_inbox extends rcube_plugin
     // Replaced with git short hash at Docker build time. Not shown otherwise.
     const VERSION = '__BUILD_HASH__';
 
+    // Items shown until the user asks for the rest
+    const LIMIT = 50;
+
+    const GROUPS = ['overdue' => 'Overdue', 'today' => 'Today', 'tomorrow' => 'Tomorrow', 'this_week' => 'This Week', 'other' => 'Other'];
+
     public function init()
     {
         $this->load_config();
         $this->register_action('plugin.ai_inbox.update', [$this, 'update_item']);
         $this->register_action('plugin.ai_inbox.locate', [$this, 'locate_item']);
+        $this->register_action('plugin.ai_inbox.refresh', [$this, 'refresh_items']);
+        // Roundcube's regular check for new mail, and its Refresh button
+        $this->add_hook('refresh', [$this, 'refresh']);
         $this->add_hook('render_page', [$this, 'render_page']);
         $this->include_stylesheet('styles/ai_inbox.css');
         $this->include_script('scripts/ai_inbox.js');
@@ -44,9 +52,47 @@ class ai_inbox extends rcube_plugin
         }
 
         $this->share_timezone();
-        $widget = $this->build_widget();
-        $args['content'] = $this->inject_after_div($args['content'], 'folderlist-content', $widget);
+        $widget = html::div(['id' => 'ai-inbox-widget', 'class' => 'ai-inbox-widget'], $this->build_widget());
+        // Below the folder list's container, or in it if a skin has no such container
+        $content = $this->inject_after($args['content'], 'div', 'folderlist-content', $widget)
+            ?? $this->inject_after($args['content'], 'ul', 'mailboxlist', $widget);
 
+        if ($content !== null) {
+            $args['content'] = $content;
+        } elseif (empty($_SESSION['ai_inbox_not_shown'])) {
+            $_SESSION['ai_inbox_not_shown'] = true; // log it once per session
+            $skin = rcube::get_instance()->config->get('skin');
+            rcube::write_log('errors', "ai_inbox: the widget is not shown, because the folder list was not found in the page (skin: $skin)");
+        }
+
+        return $args;
+    }
+
+    /**
+     * Ajax action: send the current items, for "Show more".
+     */
+    public function refresh_items()
+    {
+        $this->refresh([]);
+        rcube::get_instance()->output->send();
+    }
+
+    /**
+     * Send the current items along with Roundcube's own refresh. The script
+     * adds a number to requests from pages that have the widget, and uses it to
+     * tell whether the answer is still wanted.
+     */
+    public function refresh($args)
+    {
+        $request = (int) rcube_utils::get_input_string('_ai_inbox', rcube_utils::INPUT_POST);
+        if ($request && $this->widget_allowed()) {
+            $keep = rcube_utils::get_input_string('_ai_inbox_keep', rcube_utils::INPUT_POST);
+            $all = (bool) rcube_utils::get_input_string('_ai_inbox_all', rcube_utils::INPUT_POST);
+            rcube::get_instance()->output->command('plugin.ai_inbox_refreshed', [
+                'request' => $request,
+                'html' => $this->build_widget(array_filter(array_map('intval', explode(',', $keep))), $all),
+            ]);
+        }
         return $args;
     }
 
@@ -207,15 +253,18 @@ class ai_inbox extends rcube_plugin
         return preg_replace('/\s+/', '', (string) $text);
     }
 
-    private function build_widget()
+    /**
+     * @param int[] $keep IDs of items to include even if resolved
+     * @param bool  $all  Whether to go past the limit
+     */
+    private function build_widget($keep = [], $all = false)
     {
-        $items = $this->get_items();
-        $last_run = $this->get_last_run();
-
-        return html::div(
-            ['id' => 'ai-inbox-widget', 'class' => 'ai-inbox-widget'],
-            $this->render_items($items, $last_run)
-        );
+        $items = $this->get_items($keep);
+        $more = $all || !$items ? 0 : max(0, count($items) - self::LIMIT);
+        if ($more) {
+            $items = array_slice($items, 0, self::LIMIT);
+        }
+        return $this->render_items($items, $this->get_last_run(), $more);
     }
 
     /**
@@ -253,24 +302,19 @@ class ai_inbox extends rcube_plugin
     }
 
     /**
-     * @return array|null Active items, or null if they could not be read
+     * @param int[] $keep IDs of items to include even if resolved
+     *
+     * @return array|null Items, most urgent first, or null if they could not be read
      */
-    private function get_items()
+    private function get_items($keep)
     {
         $db = rcube::get_instance()->get_dbh();
+        $kept = $keep ? ' OR id IN (' . implode(', ', $keep) . ')' : '';
         $result = $db->query(
             // Not every worker version has due_date, so don't name the columns
             "SELECT * FROM ai_inbox_items
-             WHERE status = 'active' AND " . $this->owner_condition($db) . "
-             ORDER BY
-               CASE due_bucket
-                 WHEN 'today' THEN 1
-                 WHEN 'tomorrow' THEN 2
-                 WHEN 'this_week' THEN 3
-                 ELSE 4
-               END,
-               updated_at DESC
-             LIMIT 50"
+             WHERE (status = 'active'$kept) AND " . $this->owner_condition($db) . "
+             ORDER BY updated_at DESC, id DESC"
         );
         if (!$result) {
             return null;
@@ -281,14 +325,15 @@ class ai_inbox extends rcube_plugin
             $items[] = $this->with_due_date($row);
         }
 
-        // Soonest first, undated last. Ties keep the order of the query.
-        $order = array_flip(array_keys($items));
-        uksort($items, function ($a, $b) use ($items, $order) {
-            $due_a = $items[$a]['due'] ? $items[$a]['due']->format('Y-m-d') : '9999-99-99';
-            $due_b = $items[$b]['due'] ? $items[$b]['due']->format('Y-m-d') : '9999-99-99';
-            return strcmp($due_a, $due_b) ?: $order[$a] - $order[$b];
-        });
-        return array_values($items);
+        // In the order they are shown: by group, then soonest first and undated
+        // last. Ties keep the order of the query.
+        $groups = array_flip(array_keys(self::GROUPS));
+        $keys = [];
+        foreach ($items as $i => $item) {
+            $keys[] = [$groups[$item['group']], $item['due'] ? $item['due']->format('Y-m-d') : '9999-99-99', $i];
+        }
+        array_multisort($keys, $items);
+        return $items;
     }
 
     /**
@@ -389,7 +434,7 @@ class ai_inbox extends rcube_plugin
         return rcube_charset::convert($folder, RCUBE_CHARSET, 'UTF7-IMAP');
     }
 
-    private function render_items($items, $last_run)
+    private function render_items($items, $last_run, $more)
     {
         $resizeHandle = html::div(['class' => 'ai-inbox-resize-handle']);
 
@@ -428,21 +473,21 @@ class ai_inbox extends rcube_plugin
             return $resizeHandle . $header . html::div(['class' => 'ai-inbox-body'], $notice . $empty);
         }
 
-        $groups = ['overdue' => 'Overdue', 'today' => 'Today', 'tomorrow' => 'Tomorrow', 'this_week' => 'This Week', 'other' => 'Other'];
         $grouped = [];
         foreach ($items as $item) {
             $grouped[$item['group']][] = $item;
         }
 
         $body = '';
-        foreach ($groups as $key => $label) {
+        foreach (self::GROUPS as $key => $label) {
             if (empty($grouped[$key])) {
                 continue;
             }
 
             $list = '';
             foreach ($grouped[$key] as $item) {
-                $attrs = ['class' => 'ai-inbox-item', 'data-id' => (int) $item['id']];
+                $resolved = $item['status'] !== 'active' ? ' resolved' : '';
+                $attrs = ['class' => 'ai-inbox-item' . $resolved, 'data-id' => (int) $item['id']];
                 if (!empty($item['source_uid'])) {
                     $attrs['data-uid'] = $item['source_uid'];
                 }
@@ -470,6 +515,10 @@ class ai_inbox extends rcube_plugin
                 html::div(['class' => 'ai-inbox-section-title'], $this->esc($label))
                 . html::tag('ul', ['class' => 'ai-inbox-list'], $list)
             );
+        }
+
+        if ($more) {
+            $body .= html::tag('button', ['type' => 'button', 'class' => 'ai-inbox-more'], "Show $more more");
         }
 
         return $resizeHandle . $header . html::div(['class' => 'ai-inbox-body'], $notice . $body);
@@ -522,56 +571,27 @@ class ai_inbox extends rcube_plugin
     }
 
     /**
-     * Insert $widget immediately after the closing tag of the <div> whose
-     * opening tag contains id="$id". Handles nested divs by depth counting.
+     * Insert $widget right after the element with this tag and id.
+     *
+     * @return string|null Null if there is no such element
      */
-    private function inject_after_div($content, $id, $widget)
+    private function inject_after($content, $tag, $id, $widget)
     {
-        $openTag = '<div id="' . $id . '"';
-        $pos = strpos($content, $openTag);
-        if ($pos === false) {
-            return $content;
+        if (!preg_match("~<$tag\\s(?:[^>]*\\s)?id=([\"'])$id\\1[^>]*>~i", $content, $m, PREG_OFFSET_CAPTURE)) {
+            return null;
         }
 
-        $tagEnd = strpos($content, '>', $pos);
-        if ($tagEnd === false) {
-            return $content;
-        }
-
+        // Find its end, counting nested elements of the same kind
+        $end = $m[0][1] + strlen($m[0][0]);
         $depth = 1;
-        $i = $tagEnd + 1;
-        $len = strlen($content);
-
-        while ($i < $len && $depth > 0) {
-            $nextOpen = $this->next_div_open($content, $i);
-            $nextClose = strpos($content, '</div>', $i);
-
-            if ($nextClose === false) {
-                break;
+        while ($depth > 0) {
+            if (!preg_match("~<(/?)$tag(?=[\\s>])[^>]*>~i", $content, $m, PREG_OFFSET_CAPTURE, $end)) {
+                return null;
             }
-            if ($nextOpen !== false && $nextOpen < $nextClose) {
-                $depth++;
-                $i = $nextOpen + 4;
-            } else {
-                $depth--;
-                $i = $nextClose + 6;
-            }
+            $depth += $m[1][0] === '/' ? -1 : 1;
+            $end = $m[0][1] + strlen($m[0][0]);
         }
 
-        return substr($content, 0, $i) . $widget . substr($content, $i);
-    }
-
-    private function next_div_open($content, $from)
-    {
-        $i = $from;
-        $len = strlen($content);
-        while (($pos = strpos($content, '<div', $i)) !== false) {
-            $next = $content[$pos + 4] ?? '';
-            if ($next === ' ' || $next === '>') {
-                return $pos;
-            }
-            $i = $pos + 4;
-        }
-        return false;
+        return substr($content, 0, $end) . $widget . substr($content, $end);
     }
 }
