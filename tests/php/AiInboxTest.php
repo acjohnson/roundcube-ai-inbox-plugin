@@ -303,7 +303,7 @@ class AiInboxTest extends TestCase
         };
         $rcube = rcube::get_instance();
         $rcube->output = $output;
-        (new ai_inbox(rcube_plugin_api::get_instance()))->$handler();
+        (new ai_inbox(rcube_plugin_api::get_instance()))->$handler([]);
         $rcube->output = null;
         $_POST = $_GET = [];
         return $output->sent;
@@ -375,6 +375,69 @@ class AiInboxTest extends TestCase
         // Roundcube's CSRF check doesn't cover GET
         $this->assertSame([['error'], ['send']], $this->update(7, 'completed', 'GET'));
         $this->assertSame('active', $this->status(7));
+    }
+
+    // --- Refresh
+
+    private function refresh(array $params = [], $method = 'POST')
+    {
+        $sent = $this->request('refresh', $params + ['_ai_inbox' => '3'], $method);
+        $this->assertLessThanOrEqual(1, count($sent));
+        if (!$sent) {
+            return null;
+        }
+        $this->assertSame('plugin.ai_inbox_refreshed', $sent[0][0]);
+        $this->assertSame(3, $sent[0][1]['request']);
+        return $sent[0][1]['html'];
+    }
+
+    public function test_refresh_sends_what_a_reload_would_show()
+    {
+        $this->finishedRun();
+        $this->item(['title' => 'Alice task']);
+        $this->item(['title' => 'Bob task', 'user_id' => self::BOB]);
+        $html = $this->refresh();
+        $this->assertStringContainsString('Alice task', $html);
+        $this->assertStringNotContainsString('Bob task', $html);
+        $this->assertStringContainsString($html, $this->render());
+    }
+
+    public function test_refresh_does_nothing_without_the_widget()
+    {
+        $this->assertNull($this->refresh(['_ai_inbox' => '']));
+        $this->assertNull($this->refresh([], 'GET'));
+        $this->configure('bob@example.com');
+        $this->assertNull($this->refresh());
+    }
+
+    public function test_refresh_keeps_items_the_user_just_resolved()
+    {
+        $this->item(['id' => 7, 'title' => 'Just done', 'status' => 'completed']);
+        $this->item(['id' => 8, 'title' => 'Done before', 'status' => 'completed']);
+        $this->item(['id' => 9, 'title' => 'Bob task', 'status' => 'completed', 'user_id' => self::BOB]);
+        $html = $this->refresh(['_ai_inbox_keep' => '7,9,x) OR (1=1']);
+        $this->assertStringContainsString('class="ai-inbox-item resolved" data-id="7"', $html);
+        $this->assertStringNotContainsString('Done before', $html);
+        $this->assertStringNotContainsString('Bob task', $html);
+    }
+
+    public function test_a_long_list_is_cut_after_the_most_urgent_items_and_says_so()
+    {
+        $this->item(['title' => 'Urgent, undated', 'due_bucket' => 'today', 'updated_at' => '2025-01-01 00:00:00']);
+        // The worker's label is out of date
+        $this->item(['title' => 'Urgent, overdue', 'due_date' => $this->dueIn(-1), 'due_bucket' => 'other', 'updated_at' => '2025-01-01 00:00:00']);
+        for ($i = 0; $i < 50; $i++) {
+            $this->item(['title' => 'Later', 'due_date' => $this->dueIn(3), 'due_bucket' => 'today']);
+        }
+        $html = $this->render();
+        $this->assertSame(50, substr_count($html, '<li'));
+        $this->assertMatchesRegularExpression('/Urgent, overdue.*Urgent, undated.*Later.*>Show 2 more</s', $html);
+
+        $html = $this->refresh(['_ai_inbox_all' => '1']);
+        $this->assertSame(52, substr_count($html, '<li'));
+        $this->assertStringNotContainsString('ai-inbox-more', $html);
+        $sent = $this->request('refresh_items', ['_ai_inbox' => '3', '_ai_inbox_all' => '1']);
+        $this->assertSame([$html, ['send']], [$sent[0][1]['html'], $sent[1]]);
     }
 
     // --- Finding an email
@@ -598,10 +661,35 @@ class AiInboxTest extends TestCase
         $this->assertStringEndsWith('</div><footer></footer>', $html);
     }
 
+    /**
+     * @dataProvider otherSkins
+     */
+    public function test_widget_is_placed_in_other_skins($before, $after)
+    {
+        $this->assertStringContainsString($before . '<div id="ai-inbox-widget"', $this->render($before . $after));
+    }
+
+    public function otherSkins()
+    {
+        return [
+            ["<div class='box' data-id=\"x\"\n id='folderlist-content'><DIV>a</DIV></div >", '<div>b</div>'],
+            ['<nav><ul class="tree" id="mailboxlist"><li>a<ul><li>b</li></ul></li></ul>', '</nav>'],
+        ];
+    }
+
+    public function test_a_missing_folder_list_is_logged_once()
+    {
+        $log = sys_get_temp_dir() . '/errors.ai_inbox_test.log';
+        @unlink($log);
+        for ($i = 0; $i < 2; $i++) {
+            $this->assertSame('<p>no sidebar</p>', $this->render('<p>no sidebar</p>'));
+        }
+        $this->assertSame(1, substr_count(file_get_contents($log), 'ai_inbox: the widget is not shown'));
+    }
+
     public function test_other_pages_are_untouched()
     {
         $this->assertSame(self::PAGE, $this->render(self::PAGE, 'compose'));
-        $this->assertSame('<p>no sidebar</p>', $this->render('<p>no sidebar</p>'));
     }
 
     public function test_elastic_mail_template_has_the_anchor()

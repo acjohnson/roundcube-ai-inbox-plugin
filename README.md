@@ -16,8 +16,9 @@ The plugin only displays the items. A separate worker finds them:
 - **Groups:** items are listed under **Overdue**, **Today**, **Tomorrow**, **This Week** (the next 7 days) and **Other**, going by your Roundcube timezone.
 - **Open the source email:** click an item to show its email in the preview pane, or as a full page if the pane is off. This also works for an email that was moved to another folder. The message list stays as it is, and the toolbar (Reply, Forward, Delete and so on) acts on the email shown.
 - **Resolve an item:** click **Done** or **Dismiss**. **Undo** is available until the page is reloaded.
-- **Resize or collapse:** drag the top edge to change the height, or click the header to collapse the widget.
-- **See new items:** reload the page. The header shows when the worker last ran, such as "2h ago".
+- **Resize or collapse:** drag the top edge to change the height, or click the header to collapse the widget. Your browser remembers both.
+- **See new items:** the list updates whenever Roundcube checks for new mail, or when you click its Refresh button. How often it checks is set under Settings > Preferences > User Interface. The header shows when the worker last ran, such as "2h ago".
+- **Long lists:** the 50 most urgent items are shown first. Click **Show more** at the end for the rest.
 
 ## Requirements
 
@@ -85,6 +86,11 @@ Messages the widget can show:
 | Could not find this email | It was deleted, or it was moved and can't be identified (see [`ai_inbox_emails`](#ai_inbox_emails)) |
 | Could not load action items | The database query failed, for example because a table or `user_id` is missing. See Roundcube's error log. |
 | Could not check the last update | Same, for the `ai_inbox_runs` table |
+
+If the widget doesn't appear at all, check these:
+
+- In single-user mode, only the configured user sees it.
+- The skin may not have a folder list the plugin recognizes. Roundcube's error log then has a line starting with `ai_inbox: the widget is not shown`.
 
 ## Database Schema
 

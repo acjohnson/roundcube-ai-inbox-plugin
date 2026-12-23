@@ -55,6 +55,8 @@
 
 .ai-inbox-body {
   height: 300px;
+  /* Leave room for the folder list if the window is small */
+  max-height: 60vh;
   /* Full width, so the scrollbar lines up with the folder list's */
   margin: 0 -12px;
   padding: 0 12px;
@@ -62,7 +64,8 @@
   transition: height 0.25s ease;
 }
 
-.ai-inbox-body.dragging {
+.ai-inbox-widget.no-animation .ai-inbox-body,
+.ai-inbox-widget.no-animation .ai-inbox-toggle {
   transition: none;
 }
 
@@ -175,6 +178,7 @@ html.dark-mode .ai-inbox-overdue .ai-inbox-item-due {
 }
 
 /* Specific enough to override the skin's own button styles */
+.ai-inbox-widget .ai-inbox-body .ai-inbox-more,
 .ai-inbox-widget .ai-inbox-item .ai-inbox-action {
   padding: 2px 0;
   border: 0;
@@ -183,6 +187,11 @@ html.dark-mode .ai-inbox-overdue .ai-inbox-item-due {
   color: inherit;
   text-decoration: underline;
   cursor: pointer;
+}
+
+.ai-inbox-widget .ai-inbox-body .ai-inbox-more {
+  margin: 0 0 10px;
+  font-size: 12px;
 }
 
 /* Undo replaces Done and Dismiss once an item is resolved */

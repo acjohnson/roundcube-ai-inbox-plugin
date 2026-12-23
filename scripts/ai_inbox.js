@@ -158,6 +158,62 @@
     });
   }
 
+  // Keep the items current, along with Roundcube's own checks for new mail
+  function initRefresh(widget) {
+    var request = 0; // number of the latest one
+    var clicked = {}; // items to keep if they are resolved, so that Undo stays
+    var all = false;
+
+    function addParams(data) {
+      data._ai_inbox = ++request;
+      data._ai_inbox_keep = Object.keys(clicked).join(',');
+      if (all) data._ai_inbox_all = 1;
+    }
+    rcmail.addEventListener('requestrefresh', addParams);
+    rcmail.addEventListener('requestcheck-recent', addParams);
+
+    // An answer from before a status change would undo it on screen
+    function dropAnswer() { request += 1; }
+    rcmail.addEventListener('plugin.ai_inbox_updated', dropAnswer);
+
+    widget.addEventListener('click', function (e) {
+      var button = e.target.closest('.ai-inbox-action');
+      if (button) {
+        clicked[button.closest('.ai-inbox-item').getAttribute('data-id')] = true;
+        dropAnswer();
+      } else if (e.target.closest('.ai-inbox-more')) {
+        all = true;
+        var data = {};
+        addParams(data);
+        rcmail.http_post('plugin.ai_inbox.refresh', data, rcmail.display_message('', 'loading'));
+      }
+    });
+
+    rcmail.addEventListener('plugin.ai_inbox_refreshed', function (data) {
+      if (data.request !== request) return;
+      var fresh = document.createElement('div');
+      fresh.innerHTML = data.html;
+      var focused = document.activeElement;
+      var item = widget.contains(focused) && focused.closest('.ai-inbox-item');
+
+      ['.ai-inbox-header', '.ai-inbox-body'].forEach(function (part) {
+        var element = widget.querySelector(part);
+        var html = fresh.querySelector(part).innerHTML;
+        // Leave it alone if nothing changed
+        if (element.innerHTML === html) return;
+        var scroll = element.scrollTop;
+        element.innerHTML = html;
+        element.scrollTop = scroll;
+      });
+
+      if (item && !widget.contains(focused)) {
+        var button = widget.querySelector('.ai-inbox-item[data-id="' + item.getAttribute('data-id') +
+          '"] [data-status="' + focused.getAttribute('data-status') + '"]');
+        if (button) button.focus();
+      }
+    });
+  }
+
   function init() {
     var widget = document.getElementById('ai-inbox-widget');
     if (!widget || typeof rcmail === 'undefined') return;
@@ -166,6 +222,20 @@
     var header = widget.querySelector('.ai-inbox-header');
     var body = widget.querySelector('.ai-inbox-body');
     if (!handle || !body) return;
+
+    // Height and collapsed state are remembered per user in this browser
+    function saveState() {
+      rcmail.local_storage_set_item('ai_inbox', {
+        height: parseInt(body.style.height, 10) || null,
+        collapsed: widget.classList.contains('collapsed')
+      });
+    }
+    var saved = rcmail.local_storage_get_item('ai_inbox', {}) || {};
+    widget.classList.add('no-animation');
+    if (saved.height) body.style.height = Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, saved.height)) + 'px';
+    widget.classList.toggle('collapsed', !!saved.collapsed);
+    void body.offsetHeight; // apply it before animations are back on
+    widget.classList.remove('no-animation');
 
     // Drag-to-resize on the resize handle (top edge)
     var dragging = false;
@@ -177,7 +247,7 @@
       dragging = true;
       startY = e.clientY;
       startHeight = body.offsetHeight;
-      body.classList.add('dragging');
+      widget.classList.add('no-animation');
       e.preventDefault();
     });
 
@@ -193,7 +263,8 @@
     document.addEventListener('mouseup', function () {
       if (!dragging) return;
       dragging = false;
-      body.classList.remove('dragging');
+      widget.classList.remove('no-animation');
+      saveState();
     });
 
     // Click-to-toggle collapse on header
@@ -201,6 +272,7 @@
       header.addEventListener('click', function (e) {
         if (e.target.closest('a')) return;
         widget.classList.toggle('collapsed');
+        saveState();
       });
     }
 
@@ -217,6 +289,7 @@
     });
 
     initToolbar();
+    initRefresh(widget);
 
     // The server found where an item's email is now
     var requested = null;
