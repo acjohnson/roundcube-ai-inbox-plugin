@@ -48,22 +48,34 @@ function setup(t, { env = {}, uid = '5', folder = 'INBOX', listed = ['5', '6'] }
     task: 'mail', comm_path: './?_task=mail', mailbox: 'INBOX', contentframe: 'messagecontframe', messages: {},
   }, env);
 
+  Object.assign(rcmail.env.messages, Object.fromEntries(listed.map((id) => [id, {}])));
+
   const list = new window.rcube_list_widget(window.document.getElementById('messagelist'), {});
   list.init();
   rcmail.message_list = list;
   const selected = [];
-  list.addEventListener('select', (l) => selected.push(l.get_single_selection()));
+  list.addEventListener('select', (l) => {
+    rcmail.msglist_select(l); // as Roundcube does
+    clearTimeout(rcmail.preview_timer); // it would only show the selected message
+    if (l.get_single_selection()) selected.push(String(l.get_single_selection()));
+  });
 
   // Record only the outermost effects; jsdom can't navigate
   const opened = [];
-  const record = (how) => (url) => opened.push({ how, params: new URL(url, window.location.href).searchParams });
-  rcmail.location_href = record('page');
+  const record = (how) => (url, target) => opened.push({
+    how: how || (target === window ? 'page' : 'preview'), params: new URL(url, window.location.href).searchParams,
+  });
+  rcmail.location_href = record();
   rcmail.open_window = record('window');
-  const previews = [];
-  rcmail.show_message = (id, safe, preview) => previews.push([String(id), preview]);
+  // The preview frame's window
+  rcmail.get_frame_window = () => ({ location: { href: 'about:blank' } });
 
   const requests = [];
   window.$.ajax = (options) => requests.push(options);
+  // Answer a request in the shape Roundcube's JSON output gives to
+  // $output->command('plugin...')
+  const reply = (command, data, request = requests.pop()) => request.success({ action: 'plugin.x', callbacks: [[command, data]] });
+  const located = (uid, folder, request) => reply('plugin.ai_inbox_located', { id: 7, uid, folder }, request);
 
   window.eval(widgetScript);
   const doc = window.document;
@@ -73,13 +85,13 @@ function setup(t, { env = {}, uid = '5', folder = 'INBOX', listed = ['5', '6'] }
   const q = (s) => doc.querySelector(s);
   const mouse = (el, type, clientY = 0) =>
     el.dispatchEvent(new window.MouseEvent(type, { bubbles: true, button: 0, clientY }));
-  return { q, mouse, requests, doc, opened, selected, previews, widget: q('#ai-inbox-widget'), clickItem: () => mouse(q('.ai-inbox-item span'), 'click') };
+  return { q, mouse, requests, reply, located, rcmail, list, doc, opened, selected, widget: q('#ai-inbox-widget'), clickItem: () => mouse(q('.ai-inbox-item span'), 'click') };
 }
 
 function assertOpened(opened, how, uid, folder) {
   assert.equal(opened.length, 1);
   assert.equal(opened[0].how, how);
-  assert.equal(opened[0].params.get('_action'), 'show');
+  assert.equal(opened[0].params.get('_action'), how === 'preview' ? 'preview' : 'show');
   assert.equal(opened[0].params.get('_uid'), uid);
   assert.equal(opened[0].params.get('_mbox'), folder);
 }
@@ -87,46 +99,109 @@ function assertOpened(opened, how, uid, folder) {
 test('selects a listed message so the preview pane shows it', (t) => {
   const w = setup(t);
   w.clickItem();
-  assert.deepEqual(w.selected.map(String), ['5']);
-  assert.equal(w.opened.length, 0);
+  assert.deepEqual(w.selected, ['5']);
+  assert.equal(w.opened.length + w.requests.length, 0);
 });
 
 test('clicking the item of the selected message shows its preview again', (t) => {
   const w = setup(t);
   w.clickItem();
   w.clickItem();
-  assert.deepEqual(w.previews, [['5', true]]);
+  assertOpened(w.opened, 'preview', '5', 'INBOX');
 });
 
-test('opens a message in another folder, even if the same UID is listed here', (t) => {
-  const w = setup(t, { folder: 'R&amp;-D/Bills' });
+test('selects a message in a list that spans folders', (t) => {
+  const w = setup(t, { env: { multifolder_listing: true }, listed: ['5-Archive', '5-INBOX'] });
   w.clickItem();
-  assert.equal(w.selected.length, 0);
-  assertOpened(w.opened, 'page', '5', 'R&-D/Bills');
+  assert.deepEqual(w.selected, ['5-INBOX']);
 });
 
-test('opens a message that is not on the current list page', (t) => {
+for (const [name, options, folder] of [
+  ['in another folder, even if the same UID is listed here', { folder: 'R&amp;-D/Bills' }, 'R&-D/Bills'],
+  ['that is not on the current list page', { listed: ['6'] }, 'INBOX'],
+]) {
+  test(`previews a message ${name}`, (t) => {
+    const w = setup(t, options);
+    w.clickItem();
+    const request = w.requests[0];
+    assert.equal(request.type, 'POST');
+    assert.match(request.url, /_action=plugin\.ai_inbox\.locate/);
+    assert.equal(request.data._id, '7');
+    assert.equal(w.opened.length, 0);
+
+    w.located(5, folder);
+    assertOpened(w.opened, 'preview', '5', folder);
+    assert.equal(w.selected.length, 0);
+  });
+}
+
+test('previews a moved message where it is now, and selects it if that is listed', (t) => {
   const w = setup(t, { uid: '99' });
   w.clickItem();
-  assertOpened(w.opened, 'page', '99', 'INBOX');
+  w.located(3, 'Archive');
+  assertOpened(w.opened, 'preview', '3', 'Archive');
+
+  w.clickItem();
+  w.located(6, 'INBOX');
+  assert.deepEqual(w.selected, ['6']);
+  // Its new place is remembered
+  w.list.clear_selection();
+  w.clickItem();
+  assert.equal(w.requests.length, 0);
+});
+
+test('only the last clicked item opens', (t) => {
+  const w = setup(t, { uid: '99' });
+  w.clickItem();
+  const late = w.requests.pop();
+  w.q('.ai-inbox-item').setAttribute('data-uid', '5');
+  w.clickItem();
+  w.located(3, 'Archive', late);
+  assert.deepEqual(w.selected, ['5']);
+  assert.equal(w.opened.length, 0);
+});
+
+test('the toolbar acts on the previewed message, never on the one selected before', (t) => {
+  const w = setup(t, { uid: '99' });
+  const enabled = () => ['reply', 'open', 'delete', 'move', 'forward'].filter((c) => w.rcmail.commands[c]);
+  w.list.select('6');
+  assert.equal(w.rcmail.get_single_uid(), '6');
+
+  w.clickItem();
+  w.located(3, 'Archive');
+  assert.deepEqual(Array.from(w.list.get_selection()), []);
+  assert.deepEqual(enabled(), ['reply', 'open']);
+  const compose = [];
+  w.rcmail.open_compose_step = (url) => compose.push([url._reply_uid, url._mbox]);
+  w.rcmail.command('reply');
+  assert.deepEqual(compose, [['3-Archive', 'Archive']]);
+
+  // Back to normal once the user picks something in the list, or nothing
+  w.list.select('6');
+  assert.equal(w.rcmail.get_single_uid(), '6');
+  assert.deepEqual(enabled(), ['reply', 'open', 'delete', 'move', 'forward']);
+  w.list.clear_selection();
+  assert.equal(w.rcmail.get_single_uid(), null);
 });
 
 test('opens the full message when there is no preview pane', (t) => {
   const w = setup(t, { env: { contentframe: null } });
   w.clickItem();
+  w.located(5, 'INBOX');
   assertOpened(w.opened, 'page', '5', 'INBOX');
 });
 
-test('respects the "open message in a new window" preference', (t) => {
-  const w = setup(t, { uid: '99', env: { message_extwin: 1 } });
+test('without a preview pane, respects the "open message in a new window" preference', (t) => {
+  const w = setup(t, { env: { contentframe: null, message_extwin: 1 } });
   w.clickItem();
-  assertOpened(w.opened, 'window', '99', 'INBOX');
+  w.located(5, 'INBOX');
+  assertOpened(w.opened, 'window', '5', 'INBOX');
 });
 
 test('items without a source email are not clickable', (t) => {
   const w = setup(t, { uid: null });
   w.clickItem();
-  assert.equal(w.opened.length + w.selected.length, 0);
+  assert.equal(w.opened.length + w.selected.length + w.requests.length, 0);
 });
 
 test('header click collapses and expands the widget', (t) => {
@@ -172,10 +247,7 @@ test('an item changes only once the server confirms, and Undo brings it back', (
   const item = w.q('.ai-inbox-item');
   const done = w.q('[data-status="completed"]');
   const undo = w.q('[data-status="active"]');
-  // The shape Roundcube's JSON output gives to $output->command('plugin...')
-  const reply = (status) => w.requests.pop().success({
-    action: 'plugin.ai_inbox.update', callbacks: [['plugin.ai_inbox_updated', { id: 7, status }]],
-  });
+  const reply = (status) => w.reply('plugin.ai_inbox_updated', { id: 7, status });
 
   done.focus();
   w.mouse(done, 'click');

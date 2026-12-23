@@ -30,6 +30,7 @@ class AiInboxTest extends TestCase
     protected function tearDown(): void
     {
         rcube::get_instance()->db = $this->db = null;
+        rcube::get_instance()->storage = null;
         $_POST = $_GET = [];
         array_map('unlink', glob($this->file . '*'));
     }
@@ -39,6 +40,9 @@ class AiInboxTest extends TestCase
         $owner = $with_user_id ? 'user_id INTEGER,' : '';
         $this->exec('DROP TABLE IF EXISTS ai_inbox_items');
         $this->exec('DROP TABLE IF EXISTS ai_inbox_runs');
+        $this->exec('DROP TABLE IF EXISTS ai_inbox_emails');
+        $this->exec("CREATE TABLE ai_inbox_emails (id INTEGER PRIMARY KEY, $owner uid TEXT, folder TEXT,
+            subject TEXT, sender TEXT, date TEXT)");
         $this->exec("CREATE TABLE ai_inbox_items (id INTEGER PRIMARY KEY, $owner title TEXT, description TEXT,
             due_bucket TEXT, status TEXT DEFAULT 'active', source_uid TEXT, source_folder TEXT,
             source_subject TEXT, due_date TEXT, updated_at TEXT DEFAULT '2026-01-01 00:00:00')");
@@ -298,7 +302,12 @@ class AiInboxTest extends TestCase
 
     private function update($id, $status, $method = 'POST')
     {
-        $GLOBALS['_' . $method] = ['_id' => (string) $id, '_status' => $status];
+        return $this->request('update_item', ['_id' => (string) $id, '_status' => $status], $method);
+    }
+
+    private function request($handler, $params, $method = 'POST')
+    {
+        $GLOBALS['_' . $method] = $params;
         $output = new class {
             public $sent = [];
             public function command(...$args) { $this->sent[] = $args; }
@@ -308,7 +317,7 @@ class AiInboxTest extends TestCase
         };
         $rcube = rcube::get_instance();
         $rcube->output = $output;
-        (new ai_inbox(rcube_plugin_api::get_instance()))->update_item();
+        (new ai_inbox(rcube_plugin_api::get_instance()))->$handler();
         $rcube->output = null;
         $_POST = $_GET = [];
         return $output->sent;
@@ -380,6 +389,135 @@ class AiInboxTest extends TestCase
         // Roundcube's CSRF check doesn't cover GET
         $this->assertSame([['error'], ['send']], $this->update(7, 'completed', 'GET'));
         $this->assertSame('active', $this->status(7));
+    }
+
+    // --- Finding an email
+
+    /**
+     * Mail storage double. Search only narrows by day and sender, like IMAP.
+     */
+    private function mail(array $folders)
+    {
+        rcube::get_instance()->storage = new class($folders) {
+            public $folders;
+            public $criteria = [];
+            public function __construct($folders) { $this->folders = $folders; }
+            public function list_folders() { return array_keys($this->folders); }
+            public function get_message_headers($uid, $folder, $force)
+            {
+                if (!$force || empty($this->folders[$folder][$uid])) {
+                    return false;
+                }
+                $headers = new rcube_message_header();
+                foreach ($this->folders[$folder][$uid] as $name => $value) {
+                    $headers->$name = $value;
+                }
+                return $headers;
+            }
+            public function search_once($folder, $criteria)
+            {
+                $this->criteria[] = $criteria;
+                return new rcube_result_index($folder, '* SEARCH ' . implode(' ', array_keys($this->folders[$folder])));
+            }
+        };
+        return rcube::get_instance()->storage;
+    }
+
+    /** What the worker stores for an email, with an item pointing at it */
+    private function processedEmail(array $row = [])
+    {
+        $row += ['user_id' => self::ALICE, 'uid' => '5', 'folder' => 'INBOX', 'subject' => 'Zoë: pay the invoice',
+            'sender' => 'Zoë <Zoe@Example.com>', 'date' => '2026-12-22 23:30:05'];
+        $this->insert('ai_inbox_emails', $row);
+        $this->item(['id' => 7, 'user_id' => $row['user_id'], 'source_uid' => $row['uid'], 'source_folder' => $row['folder']]);
+    }
+
+    /** The same email as mail headers */
+    private function email(array $headers = [])
+    {
+        return $headers + ['subject' => "=?UTF-8?Q?Zo=C3=AB:_pay?=\r\n the invoice", 'from' => '=?UTF-8?Q?Zo=C3=AB?= <zoe@example.com>',
+            'date' => 'Tue, 22 Dec 2026 23:30:05 -0600 (CST)'];
+    }
+
+    private function locate($id = 7, $method = 'POST')
+    {
+        $sent = $this->request('locate_item', ['_id' => (string) $id], $method);
+        $this->assertSame(['send'], array_pop($sent));
+        $this->assertCount(1, $sent);
+        return $sent[0][0] === 'plugin.ai_inbox_located' ? [$sent[0][1]['uid'], $sent[0][1]['folder']] : $sent[0][0];
+    }
+
+    public function test_an_email_still_in_place_is_not_searched_for()
+    {
+        $this->processedEmail();
+        $storage = $this->mail(['INBOX' => [5 => $this->email()], 'Archive' => [1 => $this->email()]]);
+        $this->assertSame([5, 'INBOX'], $this->locate());
+        $this->assertSame([], $storage->criteria);
+    }
+
+    public function test_a_moved_email_is_found_in_its_new_folder()
+    {
+        $this->processedEmail();
+        $storage = $this->mail(['INBOX' => [6 => $this->email(['subject' => 'Other'])], 'B&APw-ro' => [31 => $this->email()]]);
+        $this->assertSame([31, 'B&APw-ro'], $this->locate());
+        $this->assertSame('UNDELETED SENTON 22-Dec-2026 FROM "zoe@example.com"', $storage->criteria[0]);
+    }
+
+    public function test_an_email_moved_back_is_found_under_its_new_uid()
+    {
+        $this->processedEmail();
+        $this->mail(['INBOX' => [9 => $this->email()]]);
+        $this->assertSame([9, 'INBOX'], $this->locate());
+    }
+
+    public function test_a_kept_copy_wins_over_one_in_trash()
+    {
+        rcube::get_instance()->config->set('trash_mbox', 'Bin');
+        $this->processedEmail();
+        $this->mail(['INBOX' => [], 'Bin' => [2 => $this->email()], 'Keep' => [3 => $this->email()]]);
+        $this->assertSame([3, 'Keep'], $this->locate());
+        $this->mail(['INBOX' => [], 'Bin' => [2 => $this->email()]]);
+        $this->assertSame([2, 'Bin'], $this->locate());
+    }
+
+    /**
+     * @dataProvider similarEmails
+     */
+    public function test_a_similar_email_is_never_opened_instead($difference)
+    {
+        $this->processedEmail();
+        $this->mail(['INBOX' => [], 'Archive' => [1 => $this->email($difference)]]);
+        $this->assertSame('error', $this->locate());
+    }
+
+    public function similarEmails()
+    {
+        return [
+            [['subject' => 'Pay the other invoice']],
+            [['from' => 'Bob <bob@example.com>']],
+            [['date' => 'Tue, 22 Dec 2026 23:30:06 -0600']],
+            [['date' => null]],
+        ];
+    }
+
+    public function test_an_email_that_cannot_be_identified_is_reported_missing()
+    {
+        $this->mail(['INBOX' => [], 'Archive' => [1 => $this->email()]]);
+        $this->processedEmail(['date' => null]);
+        $this->assertSame('error', $this->locate());
+        // Not every worker keeps this table
+        $this->exec('DROP TABLE ai_inbox_emails');
+        $this->assertSame('error', $this->locate());
+    }
+
+    public function test_another_users_email_cannot_be_located()
+    {
+        $this->processedEmail(['user_id' => self::BOB]);
+        $this->mail(['INBOX' => [5 => $this->email()]]);
+        $this->assertSame('error', $this->locate());
+        $this->login(self::BOB, 'bob@example.com');
+        $this->assertSame([5, 'INBOX'], $this->locate());
+        $this->assertSame('error', $this->locate(7, 'GET'));
     }
 
     // --- Status
