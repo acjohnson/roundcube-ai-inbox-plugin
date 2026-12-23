@@ -1,7 +1,14 @@
 .ai-inbox-widget {
   padding: 8px 12px;
   font-size: 13px;
-  border-top: 1px solid var(--border-color, #e0e0e0);
+  border-top: 1px solid var(--rc-border-color, #e0e0e0);
+}
+
+/* Resize handle: thin strip at the very top edge of the widget */
+.ai-inbox-resize-handle {
+  height: 6px;
+  margin: -8px -12px 0;
+  cursor: ns-resize;
 }
 
 .ai-inbox-header {
@@ -9,14 +16,14 @@
   justify-content: space-between;
   align-items: center;
   margin-bottom: 8px;
-  cursor: ns-resize;
+  cursor: pointer;
   user-select: none;
 }
 
 .ai-inbox-title {
   font-weight: 600;
   font-size: 13px;
-  color: var(--text-color, #333);
+  color: var(--rc-text-color, inherit);
 }
 
 .ai-inbox-header-right {
@@ -27,18 +34,18 @@
 
 .ai-inbox-version {
   font-size: 10px;
-  color: var(--text-color-tertiary, #aaa);
+  color: var(--rc-text-color-tertiary, #aaa);
   font-family: monospace;
 }
 
 .ai-inbox-updated {
   font-size: 11px;
-  color: var(--text-color-secondary, #888);
+  color: var(--rc-text-color-secondary, #888);
 }
 
 .ai-inbox-toggle {
   font-size: 12px;
-  color: var(--text-color-secondary, #888);
+  color: var(--rc-text-color-secondary, #888);
   transition: transform 0.2s ease;
 }
 
@@ -63,7 +70,7 @@
 
 .ai-inbox-loading,
 .ai-inbox-empty {
-  color: var(--text-color-secondary, #888);
+  color: var(--rc-text-color-secondary, #888);
   font-style: italic;
   padding: 8px 0;
 }
@@ -77,7 +84,7 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.5px;
-  color: var(--text-color-secondary, #888);
+  color: var(--rc-text-color-secondary, #888);
   margin-bottom: 4px;
 }
 
@@ -89,7 +96,7 @@
 
 .ai-inbox-item {
   padding: 6px 0;
-  border-bottom: 1px solid var(--border-color-light, #f0f0f0);
+  border-bottom: 1px solid var(--rc-border-color-light, #f0f0f0);
   cursor: default;
 }
 
@@ -98,7 +105,7 @@
 }
 
 .ai-inbox-item[data-uid]:hover {
-  background: var(--hover-bg, rgba(0, 0, 0, 0.04));
+  background: var(--rc-hover-bg, rgba(0, 0, 0, 0.04));
   border-radius: 3px;
 }
 
@@ -109,14 +116,14 @@
 .ai-inbox-item-title {
   display: block;
   font-weight: 500;
-  color: var(--text-color, #333);
+  color: var(--rc-text-color, inherit);
   line-height: 1.3;
 }
 
 .ai-inbox-item-desc {
   display: block;
   font-size: 12px;
-  color: var(--text-color-secondary, #666);
+  color: var(--rc-text-color-secondary, #666);
   margin-top: 2px;
   line-height: 1.3;
 }
@@ -124,19 +131,6 @@
 .ai-inbox-item-source {
   display: block;
   font-size: 11px;
-  color: var(--text-color-tertiary, #aaa);
+  color: var(--rc-text-color-tertiary, #aaa);
   margin-top: 2px;
-}
-
-/* Dark mode */
-html.layout-dark .ai-inbox-widget {
-  border-top-color: var(--border-color-dark, #444);
-}
-
-html.layout-dark .ai-inbox-item {
-  border-bottom-color: var(--border-color-dark, #444);
-}
-
-html.layout-dark .ai-inbox-item[data-uid]:hover {
-  background: var(--hover-bg-dark, rgba(255, 255, 255, 0.08));
 }

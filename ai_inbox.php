@@ -90,6 +90,8 @@ class ai_inbox extends rcube_plugin
 
     private function render_items($items, $last_run)
     {
+        $resizeHandle = html::div(['class' => 'ai-inbox-resize-handle']);
+
         $header = html::div(
             ['class' => 'ai-inbox-header'],
             html::span(['class' => 'ai-inbox-title'], 'AI Inbox')
@@ -104,7 +106,7 @@ class ai_inbox extends rcube_plugin
         );
 
         if (empty($items)) {
-            return $header . html::div(['class' => 'ai-inbox-body'], html::div(['class' => 'ai-inbox-empty'], 'No action items'));
+            return $resizeHandle . $header . html::div(['class' => 'ai-inbox-body'], html::div(['class' => 'ai-inbox-empty'], 'No action items'));
         }
 
         $buckets = ['today' => 'Today', 'tomorrow' => 'Tomorrow', 'this_week' => 'This Week', 'other' => 'Other'];
@@ -153,7 +155,7 @@ class ai_inbox extends rcube_plugin
             );
         }
 
-        return $header . html::div(['class' => 'ai-inbox-body'], $body);
+        return $resizeHandle . $header . html::div(['class' => 'ai-inbox-body'], $body);
     }
 
     private function relative_time($datetime)
