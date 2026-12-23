@@ -1,17 +1,29 @@
 # AI Inbox for Roundcube
 
-A Roundcube plugin that displays LLM-generated action items in the sidebar. Items are extracted from your email by an external Python worker and grouped by urgency (Overdue, Today, Tomorrow, This Week, Other).
+A Roundcube plugin that shows a to-do list made from your email, right below the folder list. An LLM finds the action items, and the plugin groups them by when they're due.
+
+![AI Inbox in Roundcube's dark mode: action items grouped by due date below the folder list, with one item's source email open in the reader pane](docs/screenshot-dark.png)
 
 ## How It Works
 
-1. An external Python worker periodically scans your mailbox, uses an LLM to extract actionable items, and writes them to the Roundcube database.
-2. This plugin reads those items and renders them in the Roundcube sidebar, grouped by due date. You can mark items done or dismiss them.
+The plugin only displays the items. A separate worker finds them:
+
+1. The worker, such as [roundcube-ai-inbox](https://github.com/acjohnson/roundcube-ai-inbox), regularly scans your mailbox, uses an LLM to extract action items, and writes them to the Roundcube database.
+2. This plugin reads them from the database and shows them in the sidebar.
+
+## Using the Widget
+
+- **Groups:** items are listed under **Overdue**, **Today**, **Tomorrow**, **This Week** (the next 7 days) and **Other**, going by your Roundcube timezone.
+- **Open the source email:** click an item to show its email in the preview pane, or as a full page if the pane is off. This also works for an email that was moved to another folder. The message list stays as it is, and the toolbar (Reply, Forward, Delete and so on) acts on the email shown.
+- **Resolve an item:** click **Done** or **Dismiss**. **Undo** is available until the page is reloaded.
+- **Resize or collapse:** drag the top edge to change the height, or click the header to collapse the widget.
+- **See new items:** reload the page. The header shows when the worker last ran, such as "2h ago".
 
 ## Requirements
 
 - PHP >= 7.4
 - Roundcube >= 1.5
-- A worker that populates the `ai_inbox_items` and `ai_inbox_runs` tables, such as [roundcube-ai-inbox](https://github.com/acjohnson/roundcube-ai-inbox)
+- The [roundcube-ai-inbox](https://github.com/acjohnson/roundcube-ai-inbox) worker, or another one that fills the [tables below](#database-schema)
 
 ## Installation
 
@@ -26,14 +38,18 @@ composer require acjohnson/ai_inbox:dev-master
 
 ### Manual
 
-1. Clone this repository into your Roundcube `plugins/` directory:
+1. From the Roundcube root directory, clone this repository into `plugins/ai_inbox`:
    ```bash
    git clone https://github.com/acjohnson/roundcube-ai-inbox-plugin.git plugins/ai_inbox
    ```
-2. Enable the plugin in `config/config.inc.php`:
+2. Add `ai_inbox` to the plugin list in `config/config.inc.php`, keeping the plugins you already have:
    ```php
-   $config['plugins'] = array_merge($config['plugins'], ['ai_inbox']);
+   $config['plugins'] = ['archive', 'zipdownload', 'ai_inbox'];
    ```
+
+### Updating
+
+Run `git pull` in `plugins/ai_inbox`, or `composer update acjohnson/ai_inbox` if you used Composer. Then hard-refresh Roundcube in your browser. If your version is from before items had a `user_id`, see [below](#upgrading-from-a-version-without-user_id) first.
 
 ## Configuration
 
@@ -46,9 +62,7 @@ To change who sees items, copy `config.inc.php.dist` to `config.inc.php` in the 
 | `null` (default) | Per-user | Each user sees only rows with their own `user_id`. |
 | `'someone@example.com'` | Single-user | That user sees every row. The widget is hidden from everyone else. The value must match `username` in Roundcube's `users` table exactly. |
 
-The [roundcube-ai-inbox](https://github.com/acjohnson/roundcube-ai-inbox) worker records each item's owner. To serve several users, run one worker per mailbox.
-
-Single-user mode is only for workers that don't write `user_id`.
+Single-user mode is only for workers that don't write `user_id`. The roundcube-ai-inbox worker does. To serve several users, run one worker per mailbox.
 
 You can also set this option in Roundcube's own `config/config.inc.php`, or with the environment variable `ROUNDCUBE_AI_INBOX_SINGLE_USER`.
 
@@ -59,6 +73,18 @@ Existing rows have no owner, and per-user mode won't show them. Upgrade the work
 1. Upgrade the worker and assign the existing rows to your user, following its [upgrade notes](https://github.com/acjohnson/roundcube-ai-inbox#upgrading). The old plugin keeps working meanwhile.
 2. Check that rows in `ai_inbox_items` have a `user_id`.
 3. Upgrade the plugin. It needs no configuration.
+
+## Troubleshooting
+
+Messages the widget can show:
+
+| Message | Meaning |
+|---------|---------|
+| No updates yet | The worker hasn't finished a run for this user |
+| Last update failed | The latest run ended with an error. See `ai_inbox_runs.error`. |
+| Could not find this email | It was deleted, or it was moved and can't be identified (see [`ai_inbox_emails`](#ai_inbox_emails)) |
+| Could not load action items | The database query failed, for example because a table or `user_id` is missing. See Roundcube's error log. |
+| Could not check the last update | Same, for the `ai_inbox_runs` table |
 
 ## Database Schema
 
@@ -102,27 +128,6 @@ Optional. Used to find an email that was moved after the worker processed it. Th
 | `uid`, `folder` | VARCHAR | Where the email was, as in `source_uid` and `source_folder` |
 | `subject`, `sender` | TEXT | Decoded `Subject` and `From` headers |
 | `date` | DATETIME | Time in the `Date` header as written, not converted to another timezone |
-
-## Sidebar Output
-
-The widget appears below the folder list in the sidebar and shows:
-
-- A header with the last run timestamp (e.g. "2h ago")
-- Items grouped into sections: **Overdue** (before today), **Today**, **Tomorrow**, **This Week** (the next 7 days), **Other**
-- Each item displays its title, optional description, due date, and source email subject
-- Clicking an item shows its source email in the preview pane, or as a full page if the pane is off. The message list stays as it is.
-- The toolbar acts on the email shown, even if it isn't in the list you're viewing.
-- **Done** and **Dismiss** resolve an item. **Undo** is available until the page is reloaded.
-
-### Messages
-
-| Message | Meaning |
-|---------|---------|
-| No updates yet | The worker hasn't finished a run for this user |
-| Last update failed | The latest run ended with an error. See `ai_inbox_runs.error`. |
-| Could not find this email | It was deleted, or it was moved and can't be identified (see [`ai_inbox_emails`](#ai_inbox_emails)) |
-| Could not load action items | The database query failed, for example because a table or `user_id` is missing. See Roundcube's error log. |
-| Could not check the last update | Same, for the `ai_inbox_runs` table |
 
 ## Development
 
