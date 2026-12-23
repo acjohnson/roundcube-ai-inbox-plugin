@@ -75,6 +75,15 @@
   padding: 8px 0;
 }
 
+.ai-inbox-error {
+  color: #c0392b;
+  padding: 4px 0 8px;
+}
+
+html.dark-mode .ai-inbox-error {
+  color: #ff8a80;
+}
+
 .ai-inbox-section {
   margin-bottom: 10px;
 }
@@ -133,4 +142,48 @@
   font-size: 11px;
   color: var(--rc-text-color-tertiary, #aaa);
   margin-top: 2px;
+}
+
+.ai-inbox-item-due {
+  display: block;
+  font-size: 11px;
+  color: var(--rc-text-color-secondary, #888);
+  margin-top: 2px;
+}
+
+.ai-inbox-overdue .ai-inbox-section-title,
+.ai-inbox-overdue .ai-inbox-item-due {
+  color: #c0392b;
+}
+
+html.dark-mode .ai-inbox-overdue .ai-inbox-section-title,
+html.dark-mode .ai-inbox-overdue .ai-inbox-item-due {
+  color: #ff8a80;
+}
+
+.ai-inbox-item-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.ai-inbox-action {
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  font-size: 11px;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* Undo replaces Done and Dismiss once an item is resolved */
+.ai-inbox-item:not(.resolved) .ai-inbox-action[data-status="active"],
+.ai-inbox-item.resolved .ai-inbox-action:not([data-status="active"]) {
+  display: none;
+}
+
+.ai-inbox-item.resolved .ai-inbox-item-title {
+  text-decoration: line-through;
+  opacity: 0.6;
 }

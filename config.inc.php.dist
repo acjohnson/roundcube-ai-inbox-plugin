@@ -1,3 +1,15 @@
 <?php
+
 // AI Inbox plugin configuration
-// No additional configuration needed - data is read from the shared database.
+
+// Who may see the action items.
+//
+// null (default): per-user mode. Each user sees only the rows whose user_id
+// matches their Roundcube account. Needs a worker that writes user_id.
+//
+// 'someone@example.com': single-user mode, for a worker that doesn't write
+// user_id, or while upgrading. All rows are shown to this user and the widget
+// is hidden from everyone else. Must match users.username in the Roundcube
+// database exactly. If the same username exists on more than one mail host,
+// use per-user mode instead.
+$config['ai_inbox_single_user'] = null;

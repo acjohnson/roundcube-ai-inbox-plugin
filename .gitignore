@@ -1,0 +1,4 @@
+/config.inc.php
+/node_modules/
+/vendor/
+.phpunit.result.cache
