@@ -9,7 +9,7 @@
   justify-content: space-between;
   align-items: center;
   margin-bottom: 8px;
-  cursor: pointer;
+  cursor: ns-resize;
   user-select: none;
 }
 
@@ -41,13 +41,17 @@
 }
 
 .ai-inbox-body {
-  max-height: 400px;
+  height: 300px;
   overflow-y: auto;
-  transition: max-height 0.25s ease;
+  transition: height 0.25s ease;
+}
+
+.ai-inbox-body.dragging {
+  transition: none;
 }
 
 .ai-inbox-widget.collapsed .ai-inbox-body {
-  max-height: 0;
+  height: 0;
   overflow: hidden;
 }
 
