@@ -20,19 +20,25 @@ class ai_inbox extends rcube_plugin
     // Items shown until the user asks for the rest
     const LIMIT = 50;
 
-    const GROUPS = ['overdue' => 'Overdue', 'today' => 'Today', 'tomorrow' => 'Tomorrow', 'this_week' => 'This Week', 'other' => 'Other'];
+    // In display order. The names are also label names.
+    const GROUPS = ['overdue', 'today', 'tomorrow', 'this_week', 'other', 'snoozed'];
 
     public function init()
     {
         $this->load_config();
+        $this->add_texts('localization/');
         $this->register_action('plugin.ai_inbox.update', [$this, 'update_item']);
         $this->register_action('plugin.ai_inbox.locate', [$this, 'locate_item']);
         $this->register_action('plugin.ai_inbox.refresh', [$this, 'refresh_items']);
         // Roundcube's regular check for new mail, and its Refresh button
         $this->add_hook('refresh', [$this, 'refresh']);
         $this->add_hook('render_page', [$this, 'render_page']);
-        $this->include_stylesheet('styles/ai_inbox.css');
-        $this->include_script('scripts/ai_inbox.js');
+
+        // Only the page with the message list has the widget
+        if (in_array((string) rcube::get_instance()->action, ['', 'index'], true) && $this->widget_allowed()) {
+            $this->include_stylesheet('styles/ai_inbox.css');
+            $this->include_script('scripts/ai_inbox.js');
+        }
     }
 
     /**
@@ -88,16 +94,17 @@ class ai_inbox extends rcube_plugin
         if ($request && $this->widget_allowed()) {
             $keep = rcube_utils::get_input_string('_ai_inbox_keep', rcube_utils::INPUT_POST);
             $all = (bool) rcube_utils::get_input_string('_ai_inbox_all', rcube_utils::INPUT_POST);
+            $snoozed = (bool) rcube_utils::get_input_string('_ai_inbox_snoozed', rcube_utils::INPUT_POST);
             rcube::get_instance()->output->command('plugin.ai_inbox_refreshed', [
                 'request' => $request,
-                'html' => $this->build_widget(array_filter(array_map('intval', explode(',', $keep))), $all),
+                'html' => $this->build_widget(array_filter(array_map('intval', explode(',', $keep))), $all, $snoozed),
             ]);
         }
         return $args;
     }
 
     /**
-     * Ajax action: mark an item done, dismiss it, or undo either.
+     * Ajax action: mark an item done, dismiss it, snooze it, or undo any of these.
      *
      * Reads POST data only, because Roundcube checks the CSRF token on POST.
      */
@@ -105,14 +112,66 @@ class ai_inbox extends rcube_plugin
     {
         $id = (int) rcube_utils::get_input_string('_id', rcube_utils::INPUT_POST);
         $status = rcube_utils::get_input_string('_status', rcube_utils::INPUT_POST);
+        $until = $status === 'snoozed' ? $this->future_date(rcube_utils::get_input_string('_until', rcube_utils::INPUT_POST)) : null;
         $output = rcube::get_instance()->output;
 
-        if ($this->set_status($id, $status)) {
-            $output->command('plugin.ai_inbox_updated', ['id' => $id, 'status' => $status]);
+        // A snoozed item stays active: the worker still has to know about it
+        $valid = $status !== 'snoozed' || $until;
+        if ($valid && $this->set_status($id, $until ? 'active' : $status) && $this->set_snooze($id, $until)) {
+            $output->command('plugin.ai_inbox_updated', [
+                'id' => $id,
+                'status' => $status,
+                'note' => $until ? $this->snooze_note($until) : '',
+            ]);
         } else {
-            $output->show_message('Could not update the action item', 'error');
+            $output->show_message($this->gettext('updatefailed'), 'error');
         }
         $output->send();
+    }
+
+    /**
+     * @return DateTime|null Null unless it is a valid date after today
+     */
+    private function future_date($text)
+    {
+        $date = $this->parse_date($text);
+        return $date && $date->format('Y-m-d') > $this->today() ? $date : null;
+    }
+
+    /**
+     * Snoozed items of the current user. Kept in the Roundcube preferences, so
+     * that the worker's tables need no change.
+     *
+     * @return string[] Item ID => date (Y-m-d) on which it is shown again
+     */
+    private function snoozed()
+    {
+        $prefs = rcube::get_instance()->user->get_prefs();
+        $today = $this->today();
+        return array_filter((array) ($prefs['ai_inbox_snoozed'] ?? []), function ($until) use ($today) {
+            return $until > $today;
+        });
+    }
+
+    /**
+     * @param DateTime|null $until Null to end the snooze
+     */
+    private function set_snooze($id, $until)
+    {
+        $snoozed = $this->snoozed();
+        if (!$until && !isset($snoozed[$id])) {
+            return true;
+        }
+        unset($snoozed[$id]);
+        if ($until) {
+            $snoozed[$id] = $until->format('Y-m-d');
+        }
+        return rcube::get_instance()->user->save_prefs(['ai_inbox_snoozed' => $snoozed ?: null], true);
+    }
+
+    private function snooze_note($until)
+    {
+        return $this->gettext(['name' => 'snoozeduntil', 'vars' => ['date' => $this->format_date($until)]]);
     }
 
     /**
@@ -144,7 +203,7 @@ class ai_inbox extends rcube_plugin
         if ($found = $this->locate($id)) {
             $output->command('plugin.ai_inbox_located', ['id' => $id, 'uid' => $found[0], 'folder' => $found[1]]);
         } else {
-            $output->show_message('Could not find this email. It may have been deleted.', 'error');
+            $output->show_message($this->gettext('emailnotfound'), 'error');
         }
         $output->send();
     }
@@ -184,35 +243,72 @@ class ai_inbox extends rcube_plugin
         }
 
         $email = $db->fetch_assoc($db->query(
-            "SELECT subject, sender, date FROM ai_inbox_emails WHERE uid = ? AND folder = ? AND $owner",
+            // Not every worker version has message_id, so don't name the columns
+            "SELECT * FROM ai_inbox_emails WHERE uid = ? AND folder = ? AND $owner",
             (string) $uid,
             $stored_folder
         ));
-        if (!$email || empty($email['date'])) {
+        if (!$email) {
             return null;
         }
 
-        $sender = $this->address($email['sender']);
-        // Like the stored date, SENTON uses the date as written in the email,
-        // whatever its timezone
-        $criteria = 'UNDELETED SENTON ' . date('j-M-Y', strtotime($email['date']));
-        if ($sender !== '' && !preg_match('/[^\x20-\x7E]/', $sender)) {
-            $criteria .= ' FROM ' . rcube_imap_generic::escape($sender, true);
-        }
-
-        foreach ($this->search_folders($storage) as $folder) {
-            foreach ($storage->search_once($folder, $criteria)->get() as $uid) {
-                $headers = $storage->get_message_headers($uid, $folder, true);
-                if ($headers
-                    && $this->sent_time($headers->date) === substr($email['date'], 0, 19)
-                    && $this->address($headers->from) === $sender
-                    && $this->squash($headers->get('subject')) === $this->squash($email['subject'])
-                ) {
-                    return $_SESSION['ai_inbox_moved'][$id] = [(int) $uid, $folder];
+        $folders = $this->search_folders($storage);
+        // Not among the headers Roundcube fetches by default
+        $storage->set_options(['fetch_headers' => 'MESSAGE-ID']);
+        foreach ($this->search_criteria($email) as $criteria) {
+            foreach ($folders as $folder) {
+                foreach ($storage->search_once($folder, $criteria)->get() as $uid) {
+                    $headers = $storage->get_message_headers($uid, $folder, true);
+                    if ($headers && $this->is_email($headers, $email)) {
+                        return $_SESSION['ai_inbox_moved'][$id] = [(int) $uid, $folder];
+                    }
                 }
             }
         }
         return null;
+    }
+
+    /**
+     * IMAP searches that can find the email, best first.
+     */
+    private function search_criteria($email)
+    {
+        $criteria = [];
+        $id = $this->squash($email['message_id'] ?? '');
+        if ($id !== '' && !preg_match('/[^\x20-\x7E]/', $id)) {
+            $criteria[] = 'UNDELETED HEADER MESSAGE-ID ' . rcube_imap_generic::escape($id, true);
+        }
+        if (!empty($email['date'])) {
+            // Like the stored date, SENTON uses the date as written in the
+            // email, whatever its timezone
+            $sent = 'UNDELETED SENTON ' . date('j-M-Y', strtotime($email['date']));
+            $sender = $this->address($email['sender']);
+            if ($sender !== '' && !preg_match('/[^\x20-\x7E]/', $sender)) {
+                $sent .= ' FROM ' . rcube_imap_generic::escape($sender, true);
+            }
+            $criteria[] = $sent;
+        }
+        return $criteria;
+    }
+
+    /**
+     * Whether these headers belong to the email the worker stored. Without a
+     * Message-ID on both sides, the sent time, sender and subject must match.
+     */
+    private function is_email($headers, $email)
+    {
+        $id = $this->squash($email['message_id'] ?? '');
+        $found = $this->squash($headers->messageID);
+        if (strpos($found, 'mid:') === 0) {
+            $found = ''; // Roundcube's placeholder for an email without one
+        }
+        if ($id !== '' && $found !== '') {
+            return $id === $found;
+        }
+        return !empty($email['date'])
+            && $this->sent_time($headers->date) === substr($email['date'], 0, 19)
+            && $this->address($headers->from) === $this->address($email['sender'])
+            && $this->squash($headers->get('subject')) === $this->squash($email['subject']);
     }
 
     /**
@@ -254,17 +350,26 @@ class ai_inbox extends rcube_plugin
     }
 
     /**
-     * @param int[] $keep IDs of items to include even if resolved
-     * @param bool  $all  Whether to go past the limit
+     * @param int[] $keep         IDs of items to include even if resolved or snoozed
+     * @param bool  $all          Whether to go past the limit
+     * @param bool  $show_snoozed Whether to list the snoozed items too
      */
-    private function build_widget($keep = [], $all = false)
+    private function build_widget($keep = [], $all = false, $show_snoozed = false)
     {
         $items = $this->get_items($keep);
+        $snoozed = 0; // hidden ones
+        if ($items && !$show_snoozed) {
+            $shown = array_filter($items, function ($item) {
+                return $item['group'] !== 'snoozed';
+            });
+            $snoozed = count($items) - count($shown);
+            $items = array_values($shown);
+        }
         $more = $all || !$items ? 0 : max(0, count($items) - self::LIMIT);
         if ($more) {
             $items = array_slice($items, 0, self::LIMIT);
         }
-        return $this->render_items($items, $this->get_last_run(), $more);
+        return $this->render_items($items, $this->get_last_run(), $more, $snoozed);
     }
 
     /**
@@ -302,7 +407,7 @@ class ai_inbox extends rcube_plugin
     }
 
     /**
-     * @param int[] $keep IDs of items to include even if resolved
+     * @param int[] $keep IDs of items to include even if resolved, and to leave in place if snoozed
      *
      * @return array|null Items, most urgent first, or null if they could not be read
      */
@@ -321,16 +426,24 @@ class ai_inbox extends rcube_plugin
         }
 
         $items = [];
+        $snoozed = $this->snoozed();
         while ($row = $db->fetch_assoc($result)) {
-            $items[] = $this->with_due_date($row);
+            $item = $this->with_due_date($row);
+            $id = (int) $item['id'];
+            $item['until'] = $item['status'] === 'active' && isset($snoozed[$id]) ? $this->parse_date($snoozed[$id]) : null;
+            if ($item['until'] && !in_array($id, $keep, true)) {
+                $item['group'] = 'snoozed';
+            }
+            $items[] = $item;
         }
 
         // In the order they are shown: by group, then soonest first and undated
         // last. Ties keep the order of the query.
-        $groups = array_flip(array_keys(self::GROUPS));
+        $groups = array_flip(self::GROUPS);
         $keys = [];
         foreach ($items as $i => $item) {
-            $keys[] = [$groups[$item['group']], $item['due'] ? $item['due']->format('Y-m-d') : '9999-99-99', $i];
+            $date = $item['group'] === 'snoozed' ? $item['until'] : $item['due'];
+            $keys[] = [$groups[$item['group']], $date ? $date->format('Y-m-d') : '9999-99-99', $i];
         }
         array_multisort($keys, $items);
         return $items;
@@ -343,11 +456,9 @@ class ai_inbox extends rcube_plugin
      */
     private function with_due_date($item)
     {
-        $utc = new DateTimeZone('UTC');
-        $text = substr((string) ($item['due_date'] ?? ''), 0, 10);
-        $due = DateTime::createFromFormat('!Y-m-d', $text, $utc);
+        $due = $this->parse_date(substr((string) ($item['due_date'] ?? ''), 0, 10));
 
-        if (!$due || $due->format('Y-m-d') !== $text) {
+        if (!$due) {
             $item['due'] = null;
             // The value may come from an LLM: never drop an item over a bad label
             $bucket = $item['due_bucket'] ?? '';
@@ -356,7 +467,7 @@ class ai_inbox extends rcube_plugin
         }
 
         // Compare calendar dates, both as midnight UTC
-        $days = (int) (new DateTime($this->today(), $utc))->diff($due)->format('%r%a');
+        $days = (int) $this->parse_date($this->today())->diff($due)->format('%r%a');
         if ($days < 0) {
             $group = 'overdue';
         } elseif ($days === 0) {
@@ -369,6 +480,15 @@ class ai_inbox extends rcube_plugin
         $item['due'] = $due;
         $item['group'] = $group;
         return $item;
+    }
+
+    /**
+     * @return DateTime|null Midnight UTC, or null if it isn't a valid Y-m-d date
+     */
+    private function parse_date($text)
+    {
+        $date = DateTime::createFromFormat('!Y-m-d', $text, new DateTimeZone('UTC'));
+        return $date && $date->format('Y-m-d') === $text ? $date : null;
     }
 
     /**
@@ -412,7 +532,8 @@ class ai_inbox extends rcube_plugin
     {
         $db = rcube::get_instance()->get_dbh();
         $result = $db->query(
-            "SELECT finished_at, error FROM ai_inbox_runs
+            // The database's clock is in the same timezone as the worker's times, unlike PHP's clock
+            "SELECT finished_at, error, " . $db->now() . " AS now FROM ai_inbox_runs
              WHERE finished_at IS NOT NULL AND " . $this->owner_condition($db) . "
              ORDER BY started_at DESC, id DESC LIMIT 1"
         );
@@ -434,111 +555,136 @@ class ai_inbox extends rcube_plugin
         return rcube_charset::convert($folder, RCUBE_CHARSET, 'UTF7-IMAP');
     }
 
-    private function render_items($items, $last_run, $more)
+    private function render_items($items, $last_run, $more, $snoozed)
     {
-        $resizeHandle = html::div(['class' => 'ai-inbox-resize-handle']);
-
+        // The script makes both of these work with the mouse, touch and keyboard
+        $handle = html::div([
+            'class' => 'ai-inbox-resize-handle',
+            'role' => 'separator',
+            'aria-orientation' => 'horizontal',
+            'aria-label' => $this->gettext('resize'),
+            'tabindex' => '0',
+        ]);
         $header = html::div(
-            ['class' => 'ai-inbox-header'],
-            html::span(['class' => 'ai-inbox-title'], 'AI Inbox')
+            ['class' => 'ai-inbox-header', 'role' => 'button', 'tabindex' => '0', 'aria-expanded' => 'true'],
+            html::span(['class' => 'ai-inbox-title'], $this->label('title'))
             . html::span(
                 ['class' => 'ai-inbox-header-right'],
-                (self::VERSION !== '' && strpos(self::VERSION, '__') !== 0 ? html::span(['class' => 'ai-inbox-version', 'title' => 'Plugin version'], self::VERSION) : '')
+                (self::VERSION !== '' && strpos(self::VERSION, '__') !== 0 ? html::span(['class' => 'ai-inbox-version', 'title' => $this->gettext('version')], self::VERSION) : '')
                 . ($last_run && $last_run['finished_at']
-                    ? html::span(['class' => 'ai-inbox-updated'], $this->relative_time($last_run['finished_at']))
+                    ? html::span(['class' => 'ai-inbox-updated'], $this->esc($this->relative_time($last_run['finished_at'], $last_run['now'])))
                     : '')
-                . html::span(['class' => 'ai-inbox-toggle', 'title' => 'Collapse/Expand'], '▾')
+                . html::span(['class' => 'ai-inbox-toggle', 'aria-hidden' => 'true'], '▾')
             )
         );
 
-        $notice = '';
+        $notice = null;
         if ($items === null) {
             // Details are in Roundcube's error log
-            $notice = 'Could not load action items';
+            $notice = 'itemsfailed';
         } elseif ($last_run === false) {
-            $notice = 'Could not check the last update';
+            $notice = 'runsfailed';
         } elseif (!empty($last_run['error'])) {
             // The raw error can contain hostnames and URLs, so don't show it
-            $notice = 'Last update failed. Items may be out of date.';
+            $notice = 'lastrunfailed';
         }
-        if ($notice !== '') {
-            $notice = html::div(['class' => 'ai-inbox-error', 'role' => 'alert'], $notice);
-        }
-
-        if (empty($items)) {
-            $empty = '';
-            if ($items !== null) {
-                $empty = html::div(['class' => 'ai-inbox-empty'], $last_run === null ? 'No updates yet' : 'No action items');
-            }
-            return $resizeHandle . $header . html::div(['class' => 'ai-inbox-body'], $notice . $empty);
+        $body = $notice ? html::div(['class' => 'ai-inbox-error', 'role' => 'alert'], $this->label($notice)) : '';
+        if ($items === []) {
+            $body .= html::div(['class' => 'ai-inbox-empty'], $this->label($last_run === null ? 'noupdates' : 'noitems'));
         }
 
         $grouped = [];
-        foreach ($items as $item) {
+        foreach ((array) $items as $item) {
             $grouped[$item['group']][] = $item;
         }
-
-        $body = '';
-        foreach (self::GROUPS as $key => $label) {
-            if (empty($grouped[$key])) {
-                continue;
-            }
-
-            $list = '';
-            foreach ($grouped[$key] as $item) {
-                $resolved = $item['status'] !== 'active' ? ' resolved' : '';
-                $attrs = ['class' => 'ai-inbox-item' . $resolved, 'data-id' => (int) $item['id']];
-                if (!empty($item['source_uid'])) {
-                    $attrs['data-uid'] = $item['source_uid'];
-                }
-
-                $list .= html::tag(
-                    'li',
-                    $attrs,
-                    html::span(['class' => 'ai-inbox-item-title'], $this->esc($item['title']))
-                    . (!empty($item['description'])
-                        ? html::span(['class' => 'ai-inbox-item-desc'], $this->esc($item['description']))
-                        : '')
-                    // Today and Tomorrow already say when
-                    . ($item['due'] && !in_array($key, ['today', 'tomorrow'])
-                        ? html::span(['class' => 'ai-inbox-item-due'], 'Due ' . $this->esc($this->format_date($item['due'])))
-                        : '')
-                    . (!empty($item['source_subject'])
-                        ? html::span(['class' => 'ai-inbox-item-source'], $this->esc($item['source_subject']))
-                        : '')
-                    . $this->item_buttons($item['title'])
+        foreach (self::GROUPS as $group) {
+            if (!empty($grouped[$group])) {
+                $body .= html::div(
+                    ['class' => 'ai-inbox-section ai-inbox-' . $group],
+                    html::div(['class' => 'ai-inbox-section-title'], $this->label($group))
+                    . html::tag('ul', ['class' => 'ai-inbox-list'], implode('', array_map([$this, 'render_item'], $grouped[$group])))
                 );
             }
-
-            $body .= html::div(
-                ['class' => 'ai-inbox-section ai-inbox-' . $key],
-                html::div(['class' => 'ai-inbox-section-title'], $this->esc($label))
-                . html::tag('ul', ['class' => 'ai-inbox-list'], $list)
-            );
         }
 
-        if ($more) {
-            $body .= html::tag('button', ['type' => 'button', 'class' => 'ai-inbox-more'], "Show $more more");
+        foreach (['more' => $more, 'snoozed' => $snoozed] as $what => $count) {
+            if ($count) {
+                $body .= html::tag(
+                    'button',
+                    ['type' => 'button', 'class' => 'ai-inbox-more', 'data-show' => $what],
+                    $this->label('show' . $what, ['n' => $count])
+                );
+            }
         }
 
-        return $resizeHandle . $header . html::div(['class' => 'ai-inbox-body'], $notice . $body);
+        return $handle . $header . html::div(['class' => 'ai-inbox-body'], $body);
+    }
+
+    private function render_item($item)
+    {
+        $attrs = ['class' => 'ai-inbox-item', 'data-id' => (int) $item['id']];
+        if ($item['status'] !== 'active' || $item['until']) {
+            $attrs['class'] .= ' resolved';
+        }
+        $title = ['class' => 'ai-inbox-item-title'];
+        if (!empty($item['source_uid'])) {
+            $attrs['data-uid'] = $item['source_uid'];
+            $title['type'] = 'button';
+        }
+
+        $html = html::tag(isset($title['type']) ? 'button' : 'span', $title, $this->esc($item['title']));
+        if (!empty($item['description'])) {
+            $html .= html::span(['class' => 'ai-inbox-item-desc'], $this->esc($item['description']));
+        }
+        // Today and Tomorrow already say when
+        if ($item['due'] && !in_array($item['group'], ['today', 'tomorrow'], true)) {
+            $html .= html::span(['class' => 'ai-inbox-item-due'], $this->label('due', ['date' => $this->format_date($item['due'])]));
+        }
+        if (!empty($item['source_subject'])) {
+            $html .= html::span(['class' => 'ai-inbox-item-source'], $this->esc($item['source_subject']));
+        }
+        $html .= html::span(['class' => 'ai-inbox-item-note'], $item['until'] ? $this->esc($this->snooze_note($item['until'])) : '');
+
+        return html::tag('li', $attrs, $html . $this->item_buttons($item['title']));
     }
 
     /**
-     * The script shows Undo in place of the others once an item is resolved.
+     * The script shows Undo in place of the others once an item is resolved or
+     * snoozed, and the snooze choices once Snooze is clicked.
      */
     private function item_buttons($title)
     {
-        $html = '';
-        foreach (['completed' => 'Done', 'cancelled' => 'Dismiss', 'active' => 'Undo'] as $status => $label) {
-            $html .= html::tag('button', [
-                'type' => 'button',
-                'class' => 'ai-inbox-action',
-                'data-status' => $status,
-                'aria-label' => $label . ': ' . $title,
-            ], $label);
-        }
-        return html::span(['class' => 'ai-inbox-item-actions'], $html);
+        $button = function ($label, $attrs) use ($title) {
+            $attrs += ['type' => 'button', 'class' => 'ai-inbox-action', 'aria-label' => $this->gettext($label) . ': ' . $title];
+            return html::tag('button', $attrs, $this->label($label));
+        };
+        $day = function ($days) {
+            return $this->parse_date($this->today())->modify("+$days days")->format('Y-m-d');
+        };
+
+        return html::div(
+            ['class' => 'ai-inbox-item-actions'],
+            $button('done', ['data-status' => 'completed'])
+            . $button('dismiss', ['data-status' => 'cancelled'])
+            . $button('snooze', ['data-snooze' => 'toggle', 'aria-expanded' => 'false'])
+            . $button('undo', ['data-status' => 'active'])
+        ) . html::tag(
+            // Not html::div(), which drops the hidden attribute
+            'div',
+            ['class' => 'ai-inbox-item-snooze', 'hidden' => 'hidden'],
+            $button('tomorrow', ['data-status' => 'snoozed', 'data-until' => $day(1)])
+            . $button('inaweek', ['data-status' => 'snoozed', 'data-until' => $day(7)])
+            . html::tag('input', ['type' => 'date', 'min' => $day(1), 'aria-label' => $this->gettext('snoozedate')])
+            . $button('setdate', ['data-status' => 'snoozed'])
+        );
+    }
+
+    /**
+     * Text in the user's language, as HTML.
+     */
+    private function label($name, $vars = [])
+    {
+        return $this->esc($this->gettext(['name' => $name, 'vars' => $vars]));
     }
 
     private function format_date($date)
@@ -546,23 +692,18 @@ class ai_inbox extends rcube_plugin
         return $date->format(rcube::get_instance()->config->get('date_format') ?: 'Y-m-d');
     }
 
-    private function relative_time($datetime)
+    /**
+     * Both times come from the database, so they are in the same timezone.
+     */
+    private function relative_time($datetime, $now)
     {
-        $ts = strtotime($datetime);
-        if (!$ts) {
-            return '';
+        $seconds = strtotime(substr($now, 0, 19) . ' UTC') - strtotime(substr($datetime, 0, 19) . ' UTC');
+        foreach (['daysago' => 86400, 'hoursago' => 3600, 'minutesago' => 60] as $label => $unit) {
+            if ($seconds >= $unit) {
+                return $this->gettext(['name' => $label, 'vars' => ['n' => floor($seconds / $unit)]]);
+            }
         }
-        $diff = time() - $ts;
-        if ($diff < 60) {
-            return 'just now';
-        }
-        if ($diff < 3600) {
-            return floor($diff / 60) . 'm ago';
-        }
-        if ($diff < 86400) {
-            return floor($diff / 3600) . 'h ago';
-        }
-        return floor($diff / 86400) . 'd ago';
+        return $this->gettext('justnow');
     }
 
     private function esc($str)

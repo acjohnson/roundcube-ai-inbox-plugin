@@ -16,7 +16,9 @@ The plugin only displays the items. A separate worker finds them:
 - **Groups:** items are listed under **Overdue**, **Today**, **Tomorrow**, **This Week** (the next 7 days) and **Other**, going by your Roundcube timezone.
 - **Open the source email:** click an item to show its email in the preview pane, or as a full page if the pane is off. This also works for an email that was moved to another folder. The message list stays as it is, and the toolbar (Reply, Forward, Delete and so on) acts on the email shown.
 - **Resolve an item:** click **Done** or **Dismiss**. **Undo** is available until the page is reloaded.
+- **Snooze an item:** click **Snooze** and pick tomorrow, a week from now, or a date. The item is hidden until then. **Show snoozed** at the end of the list shows it early, with **Undo** to bring it back.
 - **Resize or collapse:** drag the top edge to change the height, or click the header to collapse the widget. Your browser remembers both.
+- **Use the keyboard:** reach everything with Tab. Enter opens an email or collapses the widget, and the up and down arrows change the height when the top edge is focused.
 - **See new items:** the list updates whenever Roundcube checks for new mail, or when you click its Refresh button. How often it checks is set under Settings > Preferences > User Interface. The header shows when the worker last ran, such as "2h ago".
 - **Long lists:** the 50 most urgent items are shown first. Click **Show more** at the end for the rest.
 
@@ -75,6 +77,10 @@ Existing rows have no owner, and per-user mode won't show them. Upgrade the work
 2. Check that rows in `ai_inbox_items` have a `user_id`.
 3. Upgrade the plugin. It needs no configuration.
 
+## Translations
+
+The widget uses each user's Roundcube language when there is a file for it in `localization/`, and English otherwise. To add a language, copy `localization/en_US.inc` to, for example, `de_DE.inc` and translate the texts.
+
 ## Troubleshooting
 
 Messages the widget can show:
@@ -96,7 +102,10 @@ If the widget doesn't appear at all, check these:
 
 The worker creates and fills these tables, in the same database as Roundcube. The plugin uses the columns listed here, and only ever changes `status`.
 
-It also saves each user's current timezone as `ai_inbox_timezone` in their Roundcube preferences (`users.preferences`), so that a worker can use it.
+It also saves two values in each user's Roundcube preferences (`users.preferences`):
+
+- `ai_inbox_timezone`: the user's current timezone, so that a worker can use it.
+- `ai_inbox_snoozed`: snoozed items and their dates. Their `status` stays `active`, so a worker can still update or complete them.
 
 ### `ai_inbox_items`
 
@@ -126,7 +135,7 @@ It also saves each user's current timezone as `ai_inbox_timezone` in their Round
 
 ### `ai_inbox_emails`
 
-Optional. Used to find an email that was moved after the worker processed it. The plugin looks through all folders, and only opens an email whose sent time, sender and subject all match.
+Optional. Used to find an email that was moved after the worker processed it. The plugin looks through all folders for the same `message_id`. If the table or the email has none, the sent time, sender and subject must all match instead.
 
 | Column | Type | Description |
 |--------|------|-------------|
@@ -134,6 +143,7 @@ Optional. Used to find an email that was moved after the worker processed it. Th
 | `uid`, `folder` | VARCHAR | Where the email was, as in `source_uid` and `source_folder` |
 | `subject`, `sender` | TEXT | Decoded `Subject` and `From` headers |
 | `date` | DATETIME | Time in the `Date` header as written, not converted to another timezone |
+| `message_id` | VARCHAR or TEXT | Optional column. `Message-ID` header, including the angle brackets. |
 
 ## Development
 

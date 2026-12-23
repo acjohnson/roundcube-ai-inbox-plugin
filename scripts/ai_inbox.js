@@ -3,6 +3,7 @@
 
   var MIN_HEIGHT = 50;
   var MAX_HEIGHT = 600;
+  var KEY_STEP = 20;
 
   // Toolbar commands for an email that isn't in the list. Roundcube asks
   // get_single_uid() which email some of them are for. The others only know the
@@ -161,13 +162,14 @@
   // Keep the items current, along with Roundcube's own checks for new mail
   function initRefresh(widget) {
     var request = 0; // number of the latest one
-    var clicked = {}; // items to keep if they are resolved, so that Undo stays
-    var all = false;
+    var clicked = {}; // items to keep if they are resolved or snoozed, so that Undo stays
+    var show = {}; // what the user asked to see beyond the usual
 
     function addParams(data) {
       data._ai_inbox = ++request;
       data._ai_inbox_keep = Object.keys(clicked).join(',');
-      if (all) data._ai_inbox_all = 1;
+      if (show.more) data._ai_inbox_all = 1;
+      if (show.snoozed) data._ai_inbox_snoozed = 1;
     }
     rcmail.addEventListener('requestrefresh', addParams);
     rcmail.addEventListener('requestcheck-recent', addParams);
@@ -177,12 +179,13 @@
     rcmail.addEventListener('plugin.ai_inbox_updated', dropAnswer);
 
     widget.addEventListener('click', function (e) {
-      var button = e.target.closest('.ai-inbox-action');
+      var button = e.target.closest('.ai-inbox-action[data-status]');
+      var more = e.target.closest('.ai-inbox-more');
       if (button) {
         clicked[button.closest('.ai-inbox-item').getAttribute('data-id')] = true;
         dropAnswer();
-      } else if (e.target.closest('.ai-inbox-more')) {
-        all = true;
+      } else if (more) {
+        show[more.getAttribute('data-show')] = true;
         var data = {};
         addParams(data);
         rcmail.http_post('plugin.ai_inbox.refresh', data, rcmail.display_message('', 'loading'));
@@ -199,17 +202,20 @@
       ['.ai-inbox-header', '.ai-inbox-body'].forEach(function (part) {
         var element = widget.querySelector(part);
         var html = fresh.querySelector(part).innerHTML;
-        // Leave it alone if nothing changed
-        if (element.innerHTML === html) return;
+        // Leave it alone if nothing changed, or while a snooze date is chosen
+        if (element.innerHTML === html || element.querySelector('.ai-inbox-item-snooze:focus-within')) return;
         var scroll = element.scrollTop;
         element.innerHTML = html;
         element.scrollTop = scroll;
       });
 
       if (item && !widget.contains(focused)) {
-        var button = widget.querySelector('.ai-inbox-item[data-id="' + item.getAttribute('data-id') +
-          '"] [data-status="' + focused.getAttribute('data-status') + '"]');
-        if (button) button.focus();
+        // Back to the same button of the same item, or else its title
+        var again = widget.querySelector('.ai-inbox-item[data-id="' + item.getAttribute('data-id') + '"]');
+        var status = focused.getAttribute('data-status');
+        var target = again && ((status && again.querySelector('[data-status="' + status + '"]')) ||
+          again.querySelector('button.ai-inbox-item-title'));
+        if (target) target.focus();
       }
     });
   }
@@ -221,7 +227,7 @@
     var handle = widget.querySelector('.ai-inbox-resize-handle');
     var header = widget.querySelector('.ai-inbox-header');
     var body = widget.querySelector('.ai-inbox-body');
-    if (!handle || !body) return;
+    if (!handle || !header || !body) return;
 
     // Height and collapsed state are remembered per user in this browser
     function saveState() {
@@ -233,55 +239,83 @@
     var saved = rcmail.local_storage_get_item('ai_inbox', {}) || {};
     widget.classList.add('no-animation');
     if (saved.height) body.style.height = Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, saved.height)) + 'px';
-    widget.classList.toggle('collapsed', !!saved.collapsed);
+    function setHeight(height) {
+      // The handle is at the top, and the widget grows upwards
+      body.style.height = Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, height)) + 'px';
+      setCollapsed(false);
+    }
+
+    function setCollapsed(collapsed) {
+      widget.classList.toggle('collapsed', collapsed);
+      header.setAttribute('aria-expanded', String(!collapsed));
+    }
+    setCollapsed(!!saved.collapsed);
     void body.offsetHeight; // apply it before animations are back on
     widget.classList.remove('no-animation');
 
-    // Drag-to-resize on the resize handle (top edge)
-    var dragging = false;
-    var startY = 0;
-    var startHeight = 0;
-
-    handle.addEventListener('mousedown', function (e) {
+    // Resize with the mouse or touch. Capturing the pointer keeps it going
+    // over the preview pane, which is a frame.
+    var drag = null;
+    handle.addEventListener('pointerdown', function (e) {
       if (e.button !== 0) return;
-      dragging = true;
-      startY = e.clientY;
-      startHeight = body.offsetHeight;
+      drag = { y: e.clientY, height: body.offsetHeight };
+      if (e.pointerId) handle.setPointerCapture(e.pointerId);
       widget.classList.add('no-animation');
+    });
+    handle.addEventListener('pointermove', function (e) {
+      if (drag) setHeight(drag.height + drag.y - e.clientY);
+    });
+    ['pointerup', 'pointercancel'].forEach(function (type) {
+      handle.addEventListener(type, function () {
+        if (!drag) return;
+        drag = null;
+        widget.classList.remove('no-animation');
+        saveState();
+      });
+    });
+
+    // Resize with the arrow keys
+    handle.addEventListener('keydown', function (e) {
+      var step = { ArrowUp: KEY_STEP, ArrowDown: -KEY_STEP }[e.key];
+      if (!step) return;
       e.preventDefault();
-    });
-
-    document.addEventListener('mousemove', function (e) {
-      if (!dragging) return;
-      var delta = e.clientY - startY;
-      // Handle is at the TOP: dragging down (positive delta) shrinks the body
-      var newHeight = Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, startHeight - delta));
-      body.style.height = newHeight + 'px';
-      widget.classList.remove('collapsed');
-    });
-
-    document.addEventListener('mouseup', function () {
-      if (!dragging) return;
-      dragging = false;
-      widget.classList.remove('no-animation');
+      setHeight(body.offsetHeight + step);
       saveState();
     });
 
-    // Click-to-toggle collapse on header
-    if (header) {
-      header.addEventListener('click', function (e) {
-        if (e.target.closest('a')) return;
-        widget.classList.toggle('collapsed');
-        saveState();
-      });
+    // Collapse and expand
+    function toggle() {
+      setCollapsed(!widget.classList.contains('collapsed'));
+      saveState();
     }
+    header.addEventListener('click', toggle);
+    header.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      toggle();
+    });
+
+    // Show or hide an item's snooze choices
+    function toggleSnooze(item, show) {
+      var choices = item.querySelector('.ai-inbox-item-snooze');
+      var button = item.querySelector('[data-snooze]');
+      choices.hidden = !show;
+      button.setAttribute('aria-expanded', String(show));
+      (show ? choices.querySelector('button') : button).focus();
+    }
+    widget.addEventListener('keydown', function (e) {
+      var choices = e.key === 'Escape' && e.target.closest('.ai-inbox-item-snooze');
+      if (choices) toggleSnooze(choices.closest('.ai-inbox-item'), false);
+    });
 
     // The server confirmed a status change
     rcmail.addEventListener('plugin.ai_inbox_updated', function (data) {
       var item = widget.querySelector('.ai-inbox-item[data-id="' + data.id + '"]');
       if (!item) return;
       var hadFocus = item.contains(document.activeElement);
+      if (!item.querySelector('.ai-inbox-item-snooze').hidden) toggleSnooze(item, false);
       item.classList.toggle('resolved', data.status !== 'active');
+      item.querySelector('.ai-inbox-item-note').textContent = data.note;
       if (hadFocus) {
         // The button just used is now hidden: keep keyboard users in place
         item.querySelector(data.status === 'active' ? '[data-status="completed"]' : '[data-status="active"]').focus();
@@ -300,17 +334,27 @@
 
     widget.addEventListener('click', function (e) {
       var button = e.target.closest('.ai-inbox-action');
+      var item = e.target.closest('.ai-inbox-item');
+      if (button && button.hasAttribute('data-snooze')) {
+        toggleSnooze(item, button.getAttribute('aria-expanded') !== 'true');
+        return;
+      }
       if (button) {
-        rcmail.http_post('plugin.ai_inbox.update', {
-          _id: button.closest('.ai-inbox-item').getAttribute('data-id'),
-          _status: button.getAttribute('data-status')
-        }, rcmail.display_message('', 'loading'));
+        var data = { _id: item.getAttribute('data-id'), _status: button.getAttribute('data-status') };
+        if (data._status === 'snoozed') {
+          var input = item.querySelector('input');
+          data._until = button.getAttribute('data-until') || input.value;
+          if (!data._until || data._until < input.min) {
+            input.focus();
+            return;
+          }
+        }
+        rcmail.http_post('plugin.ai_inbox.update', data, rcmail.display_message('', 'loading'));
         return;
       }
 
       // Anywhere else on an item opens its email
-      var item = e.target.closest('.ai-inbox-item[data-uid]');
-      if (!item) return;
+      if (!item || !item.hasAttribute('data-uid') || e.target.closest('.ai-inbox-item-snooze')) return;
       // Always ask the server where it is now. The message list can't tell: it
       // keeps showing an email that a filter or another device has moved.
       requested = item.getAttribute('data-id');

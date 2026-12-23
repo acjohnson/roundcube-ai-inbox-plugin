@@ -29,13 +29,19 @@ function setup(t, { env = {}, uid = '5', listed = ['5', '6'], saved } = {}) {
     <div id="messagelist-content"><table id="messagelist"><thead><tr><th>Subject</th></tr></thead><tbody>
       ${listed.map((id) => `<tr id="rcmrow${id}"><td class="subject">m</td></tr>`).join('')}
     </tbody></table></div>
-    <div id="ai-inbox-widget"><div class="ai-inbox-resize-handle"></div>
-      <div class="ai-inbox-header"></div>
+    <div id="ai-inbox-widget"><div class="ai-inbox-resize-handle" tabindex="0"></div>
+      <div class="ai-inbox-header" tabindex="0"></div>
       <div class="ai-inbox-body"><ul>
-        <li class="ai-inbox-item" ${uid ? `data-uid="${uid}"` : ''} data-id="7"><span>Task</span>
-          <button class="ai-inbox-action" data-status="completed">Done</button>
-          <button class="ai-inbox-action" data-status="cancelled">Dismiss</button>
-          <button class="ai-inbox-action" data-status="active">Undo</button></li>
+        <li class="ai-inbox-item" ${uid ? `data-uid="${uid}"` : ''} data-id="7"><button class="ai-inbox-item-title">Task</button>
+          <span class="ai-inbox-item-note"></span>
+          <div class="ai-inbox-item-actions">
+            <button class="ai-inbox-action" data-status="completed">Done</button>
+            <button class="ai-inbox-action" data-status="cancelled">Dismiss</button>
+            <button class="ai-inbox-action" data-snooze="toggle" aria-expanded="false">Snooze</button>
+            <button class="ai-inbox-action" data-status="active">Undo</button></div>
+          <div class="ai-inbox-item-snooze" hidden>
+            <button class="ai-inbox-action" data-status="snoozed" data-until="2026-12-25">Tomorrow</button>
+            <input type="date" min="2026-12-25"><button class="ai-inbox-action" data-status="snoozed">Set</button></div></li>
       </ul></div>
     </div></body>`, { runScripts: 'outside-only', url: 'https://mail.example.com/?_task=mail' });
   t.after(() => dom.window.close());
@@ -89,7 +95,7 @@ function setup(t, { env = {}, uid = '5', listed = ['5', '6'], saved } = {}) {
   const q = (s) => doc.querySelector(s);
   const mouse = (el, type, clientY = 0) =>
     el.dispatchEvent(new window.MouseEvent(type, { bubbles: true, button: 0, clientY }));
-  return { q, mouse, requests, reply, located, rcmail, list, doc, opened, selected, widget: q('#ai-inbox-widget'), clickItem: () => mouse(q('.ai-inbox-item span'), 'click') };
+  return { q, mouse, requests, reply, located, rcmail, list, doc, opened, selected, widget: q('#ai-inbox-widget'), clickItem: () => mouse(q('.ai-inbox-item .ai-inbox-item-title'), 'click') };
 }
 
 function assertOpened(opened, how, uid, folder) {
@@ -303,15 +309,15 @@ test('dragging the handle resizes within limits and stops on release', (t) => {
   const body = w.q('.ai-inbox-body');
   Object.defineProperty(body, 'offsetHeight', { value: 300 });
   const handle = w.q('.ai-inbox-resize-handle');
-  w.mouse(handle, 'mousedown', 500);
-  w.mouse(handle, 'mousemove', 400);
+  w.mouse(handle, 'pointerdown', 500);
+  w.mouse(handle, 'pointermove', 400);
   assert.equal(body.style.height, '400px');
-  w.mouse(handle, 'mousemove', -1000);
+  w.mouse(handle, 'pointermove', -1000);
   assert.equal(body.style.height, '600px');
-  w.mouse(handle, 'mousemove', 2000);
+  w.mouse(handle, 'pointermove', 2000);
   assert.equal(body.style.height, '50px');
-  w.mouse(handle, 'mouseup', 2000);
-  w.mouse(handle, 'mousemove', 500);
+  w.mouse(handle, 'pointerup', 2000);
+  w.mouse(handle, 'pointermove', 500);
   assert.equal(body.style.height, '50px');
 });
 
@@ -333,7 +339,7 @@ test('an item changes only once the server confirms, and Undo brings it back', (
   const item = w.q('.ai-inbox-item');
   const done = w.q('[data-status="completed"]');
   const undo = w.q('[data-status="active"]');
-  const reply = (status) => w.reply('plugin.ai_inbox_updated', { id: 7, status });
+  const reply = (status) => w.reply('plugin.ai_inbox_updated', { id: 7, status, note: '' });
 
   done.focus();
   w.mouse(done, 'click');
@@ -349,7 +355,7 @@ test('an item changes only once the server confirms, and Undo brings it back', (
 });
 
 const page = (items, time = '2h ago') => `<div class="ai-inbox-resize-handle"></div><div class="ai-inbox-header">${time}</div><div class="ai-inbox-body">${items}</div>`;
-const row = (id, title) => `<li class="ai-inbox-item" data-id="${id}"><span>${title}</span><button class="ai-inbox-action" data-status="completed">Done</button></li>`;
+const row = (id, title) => `<li class="ai-inbox-item" data-id="${id}"><button class="ai-inbox-item-title">${title}</button><button class="ai-inbox-action" data-status="completed">Done</button></li>`;
 
 // Roundcube's own check for new mail
 function check(w, how = 'refresh') {
@@ -368,9 +374,9 @@ test('the list updates with each mail check, keeping focus, scroll position and 
     w.q('[data-id="7"] [data-status="completed"]').focus();
     body.scrollTop = 40;
     check(w, how).answer(page(row(8, how) + row(7, 'Task'), 'just now'));
-    assert.equal(w.q('.ai-inbox-item span').textContent, how);
+    assert.equal(w.q('.ai-inbox-item .ai-inbox-item-title').textContent, how);
     assert.equal(w.q('.ai-inbox-header').textContent, 'just now');
-    assert.equal(w.doc.activeElement, w.q('[data-id="7"] button'));
+    assert.equal(w.doc.activeElement, w.q('[data-id="7"] [data-status="completed"]'));
     assert.equal(body.scrollTop, 40);
     assert.equal(body.style.height, '200px');
     w.doc.activeElement.blur();
@@ -394,20 +400,20 @@ test('an update from before a status change is ignored, and resolved items are a
   early.answer(page(row(8, 'Old answer')));
   const between = check(w);
   assert.equal(between.data._ai_inbox_keep, '7');
-  w.reply('plugin.ai_inbox_updated', { id: 7, status: 'completed' }, update);
+  w.reply('plugin.ai_inbox_updated', { id: 7, status: 'completed', note: '' }, update);
   between.answer(page(row(8, 'Old answer')));
-  assert.equal(w.q('.ai-inbox-item span').textContent, 'Task');
+  assert.equal(w.q('.ai-inbox-item .ai-inbox-item-title').textContent, 'Task');
   assert.ok(w.q('.ai-inbox-item').classList.contains('resolved'));
 
   check(w).answer(page(row(8, 'New')));
-  assert.equal(w.q('.ai-inbox-item span').textContent, 'New');
+  assert.equal(w.q('.ai-inbox-item .ai-inbox-item-title').textContent, 'New');
 });
 
 test('"Show more" loads the rest and later updates keep it', (t) => {
   const w = setup(t);
   const first = check(w);
   assert.equal(first.data._ai_inbox_all, undefined);
-  first.answer(page(row(7, 'Task') + '<button class="ai-inbox-more">Show 9 more</button>'));
+  first.answer(page(row(7, 'Task') + '<button class="ai-inbox-more" data-show="more">Show 9 more</button>'));
   w.mouse(w.q('.ai-inbox-more'), 'click');
   const request = w.requests.pop();
   assert.equal(request.type, 'POST');
@@ -424,9 +430,9 @@ test('height and collapsed state are remembered', (t) => {
   assert.ok(!w.widget.classList.contains('collapsed'));
   assert.equal(w.q('.ai-inbox-body').style.height, '');
   Object.defineProperty(w.q('.ai-inbox-body'), 'offsetHeight', { value: 300 });
-  w.mouse(w.q('.ai-inbox-resize-handle'), 'mousedown', 500);
-  w.mouse(w.q('.ai-inbox-resize-handle'), 'mousemove', 400);
-  w.mouse(w.q('.ai-inbox-resize-handle'), 'mouseup', 400);
+  w.mouse(w.q('.ai-inbox-resize-handle'), 'pointerdown', 500);
+  w.mouse(w.q('.ai-inbox-resize-handle'), 'pointermove', 400);
+  w.mouse(w.q('.ai-inbox-resize-handle'), 'pointerup', 400);
   assert.deepEqual(stored(w), { height: 400, collapsed: false });
   w.mouse(w.q('.ai-inbox-header'), 'click');
   assert.deepEqual(stored(w), { height: 400, collapsed: true });
@@ -437,4 +443,77 @@ test('height and collapsed state are remembered', (t) => {
   assert.ok(!w.widget.classList.contains('no-animation'));
   w = setup(t, { saved: { height: 9999, collapsed: false } });
   assert.equal(w.q('.ai-inbox-body').style.height, '600px');
+});
+
+const key = (w, el, name) => {
+  const event = new w.doc.defaultView.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true });
+  el.dispatchEvent(event);
+  return event.defaultPrevented;
+};
+
+test('the keyboard collapses, expands and resizes the widget', (t) => {
+  const w = setup(t);
+  const header = w.q('.ai-inbox-header');
+  assert.equal(header.getAttribute('aria-expanded'), 'true');
+  assert.ok(key(w, header, 'Enter'));
+  assert.ok(w.widget.classList.contains('collapsed'));
+  assert.equal(header.getAttribute('aria-expanded'), 'false');
+  assert.ok(key(w, header, ' '));
+  assert.ok(!w.widget.classList.contains('collapsed'));
+  assert.ok(!key(w, header, 'Tab'));
+
+  const body = w.q('.ai-inbox-body');
+  Object.defineProperty(body, 'offsetHeight', { value: 300 });
+  key(w, w.q('.ai-inbox-resize-handle'), 'ArrowUp');
+  assert.equal(body.style.height, '320px');
+  key(w, w.q('.ai-inbox-resize-handle'), 'ArrowDown');
+  assert.equal(body.style.height, '280px');
+});
+
+test('Snooze offers dates, posts the chosen one and never opens the email', (t) => {
+  const w = setup(t);
+  const toggle = w.q('[data-snooze]');
+  const choices = w.q('.ai-inbox-item-snooze');
+  w.mouse(toggle, 'click');
+  assert.ok(!choices.hidden);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(w.doc.activeElement, w.q('[data-until]'));
+  key(w, w.doc.activeElement, 'Escape');
+  assert.ok(choices.hidden);
+  assert.equal(w.doc.activeElement, toggle);
+
+  w.mouse(toggle, 'click');
+  const set = choices.lastElementChild;
+  const input = choices.querySelector('input');
+  w.mouse(input, 'click');
+  w.mouse(set, 'click'); // no date yet
+  input.value = '2026-12-24'; // too early
+  w.mouse(set, 'click');
+  assert.equal(w.requests.length, 0);
+  assert.equal(w.doc.activeElement, input);
+  input.value = '2027-01-15';
+  w.mouse(set, 'click');
+  assert.equal(w.requests[0].data._status, 'snoozed');
+  assert.equal(w.requests.pop().data._until, '2027-01-15');
+  w.mouse(w.q('[data-until]'), 'click');
+  const request = w.requests.pop();
+  assert.equal(request.data._until, '2026-12-25');
+
+  w.reply('plugin.ai_inbox_updated', { id: 7, status: 'snoozed', note: 'Snoozed until Friday' }, request);
+  assert.ok(choices.hidden);
+  assert.ok(w.q('.ai-inbox-item').classList.contains('resolved'));
+  assert.equal(w.q('.ai-inbox-item-note').textContent, 'Snoozed until Friday');
+  assert.equal(w.doc.activeElement, w.q('.ai-inbox-item-actions [data-status="active"]'));
+  assert.equal(check(w).data._ai_inbox_keep, '7');
+});
+
+test('an update does not close the snooze choices while they are in use', (t) => {
+  const w = setup(t);
+  w.mouse(w.q('[data-snooze]'), 'click');
+  check(w).answer(page(row(8, 'New'), 'just now'));
+  assert.ok(!w.q('.ai-inbox-item-snooze').hidden);
+  assert.equal(w.q('.ai-inbox-header').textContent, 'just now');
+  w.doc.activeElement.blur();
+  check(w).answer(page(row(8, 'New'), 'just now'));
+  assert.equal(w.q('.ai-inbox-item').getAttribute('data-id'), '8');
 });
