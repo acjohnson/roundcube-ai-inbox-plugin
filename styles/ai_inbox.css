@@ -1,5 +1,5 @@
 .ai-inbox-widget {
-  padding: 8px 12px;
+  padding: 8px 12px 0;
   font-size: 13px;
   border-top: 1px solid var(--rc-border-color);
 }
@@ -55,6 +55,9 @@
 
 .ai-inbox-body {
   height: 300px;
+  /* Full width, so the scrollbar lines up with the folder list's */
+  margin: 0 -12px;
+  padding: 0 12px;
   overflow-y: auto;
   transition: height 0.25s ease;
 }
@@ -105,7 +108,7 @@ html.dark-mode .ai-inbox-error {
 
 .ai-inbox-item {
   padding: 6px 0;
-  border-bottom: 1px solid var(--rc-border-color-light, #f0f0f0);
+  border-bottom: 1px solid rgba(128, 128, 128, 0.2);
   cursor: default;
 }
 
@@ -135,6 +138,10 @@ html.dark-mode .ai-inbox-error {
   color: var(--rc-text-color-secondary, #666);
   margin-top: 2px;
   line-height: 1.3;
+}
+
+html.dark-mode .ai-inbox-item-desc {
+  color: #9aa5a9;
 }
 
 .ai-inbox-item-source {
@@ -167,7 +174,8 @@ html.dark-mode .ai-inbox-overdue .ai-inbox-item-due {
   margin-top: 4px;
 }
 
-.ai-inbox-action {
+/* Specific enough to override the skin's own button styles */
+.ai-inbox-widget .ai-inbox-item .ai-inbox-action {
   padding: 2px 0;
   border: 0;
   background: none;

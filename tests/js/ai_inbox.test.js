@@ -24,7 +24,7 @@ const scripts = [
 ].map(read);
 const widgetScript = read(path.join(root, 'scripts/ai_inbox.js'));
 
-function setup(t, { env = {}, uid = '5', folder = 'INBOX', listed = ['5', '6'] } = {}) {
+function setup(t, { env = {}, uid = '5', listed = ['5', '6'] } = {}) {
   const dom = new JSDOM(`<!DOCTYPE html><body>
     <div id="messagelist-content"><table id="messagelist"><thead><tr><th>Subject</th></tr></thead><tbody>
       ${listed.map((id) => `<tr id="rcmrow${id}"><td class="subject">m</td></tr>`).join('')}
@@ -32,7 +32,7 @@ function setup(t, { env = {}, uid = '5', folder = 'INBOX', listed = ['5', '6'] }
     <div id="ai-inbox-widget"><div class="ai-inbox-resize-handle"></div>
       <div class="ai-inbox-header"></div>
       <div class="ai-inbox-body"><ul>
-        <li class="ai-inbox-item" ${uid ? `data-uid="${uid}"` : ''} data-id="7" data-folder="${folder}"><span>Task</span>
+        <li class="ai-inbox-item" ${uid ? `data-uid="${uid}"` : ''} data-id="7"><span>Task</span>
           <button class="ai-inbox-action" data-status="completed">Done</button>
           <button class="ai-inbox-action" data-status="cancelled">Dismiss</button>
           <button class="ai-inbox-action" data-status="active">Undo</button></li>
@@ -96,69 +96,66 @@ function assertOpened(opened, how, uid, folder) {
   assert.equal(opened[0].params.get('_mbox'), folder);
 }
 
-test('selects a listed message so the preview pane shows it', (t) => {
+test('asks the server where the email is, then selects it if it is listed', (t) => {
   const w = setup(t);
   w.clickItem();
+  // Even though a message with this UID is listed: the list may be out of date
+  assert.equal(w.opened.length + w.selected.length, 0);
+  const request = w.requests[0];
+  assert.equal(request.type, 'POST');
+  assert.match(request.url, /_action=plugin\.ai_inbox\.locate/);
+  assert.equal(request.data._id, '7');
+
+  w.located(5, 'INBOX');
   assert.deepEqual(w.selected, ['5']);
-  assert.equal(w.opened.length + w.requests.length, 0);
+  assert.equal(w.opened.length, 0);
+});
+
+test('an email moved by another program opens where it is now, although still listed', (t) => {
+  const w = setup(t);
+  w.clickItem();
+  w.located(3, 'Archive');
+  assertOpened(w.opened, 'preview', '3', 'Archive');
+  assert.equal(w.selected.length, 0);
 });
 
 test('clicking the item of the selected message shows its preview again', (t) => {
   const w = setup(t);
   w.clickItem();
+  w.located(5, 'INBOX');
   w.clickItem();
+  w.located(5, 'INBOX');
   assertOpened(w.opened, 'preview', '5', 'INBOX');
 });
 
 test('selects a message in a list that spans folders', (t) => {
   const w = setup(t, { env: { multifolder_listing: true }, listed: ['5-Archive', '5-INBOX'] });
   w.clickItem();
+  w.located(5, 'INBOX');
   assert.deepEqual(w.selected, ['5-INBOX']);
 });
 
-for (const [name, options, folder] of [
-  ['in another folder, even if the same UID is listed here', { folder: 'R&amp;-D/Bills' }, 'R&-D/Bills'],
-  ['that is not on the current list page', { listed: ['6'] }, 'INBOX'],
+for (const [name, uid, folder] of [
+  ['in another folder, even if the same UID is listed here', 5, 'R&-D/Bills-2026'],
+  ['that is not on the current list page', 99, 'INBOX'],
 ]) {
   test(`previews a message ${name}`, (t) => {
-    const w = setup(t, options);
+    const w = setup(t);
     w.clickItem();
-    const request = w.requests[0];
-    assert.equal(request.type, 'POST');
-    assert.match(request.url, /_action=plugin\.ai_inbox\.locate/);
-    assert.equal(request.data._id, '7');
-    assert.equal(w.opened.length, 0);
-
-    w.located(5, folder);
-    assertOpened(w.opened, 'preview', '5', folder);
+    w.located(uid, folder);
+    assertOpened(w.opened, 'preview', String(uid), folder);
     assert.equal(w.selected.length, 0);
   });
 }
 
-test('previews a moved message where it is now, and selects it if that is listed', (t) => {
-  const w = setup(t, { uid: '99' });
-  w.clickItem();
-  w.located(3, 'Archive');
-  assertOpened(w.opened, 'preview', '3', 'Archive');
-
-  w.clickItem();
-  w.located(6, 'INBOX');
-  assert.deepEqual(w.selected, ['6']);
-  // Its new place is remembered
-  w.list.clear_selection();
-  w.clickItem();
-  assert.equal(w.requests.length, 0);
-});
-
 test('only the last clicked item opens', (t) => {
-  const w = setup(t, { uid: '99' });
+  const w = setup(t);
   w.clickItem();
   const late = w.requests.pop();
-  w.q('.ai-inbox-item').setAttribute('data-uid', '5');
+  w.q('.ai-inbox-item').setAttribute('data-id', '8');
   w.clickItem();
   w.located(3, 'Archive', late);
-  assert.deepEqual(w.selected, ['5']);
-  assert.equal(w.opened.length, 0);
+  assert.equal(w.opened.length + w.selected.length, 0);
 });
 
 test('the toolbar acts on the previewed message, never on the one selected before', (t) => {

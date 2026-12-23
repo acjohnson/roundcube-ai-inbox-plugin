@@ -115,11 +115,6 @@
     // The server found where an item's email is now
     var requested = null;
     rcmail.addEventListener('plugin.ai_inbox_located', function (data) {
-      var item = widget.querySelector('.ai-inbox-item[data-id="' + data.id + '"]');
-      if (item) {
-        item.setAttribute('data-uid', data.uid);
-        item.setAttribute('data-folder', data.folder);
-      }
       // Ignore a late answer if another item was clicked since
       if (requested === String(data.id)) openEmail(data.uid, data.folder);
     });
@@ -137,13 +132,8 @@
       // Anywhere else on an item opens its email
       var item = e.target.closest('.ai-inbox-item[data-uid]');
       if (!item) return;
-      var uid = parseInt(item.getAttribute('data-uid'), 10);
-      var folder = item.getAttribute('data-folder') || 'INBOX';
-      if (isNaN(uid)) return;
-      requested = null;
-      if (selectListed(uid, folder)) return;
-
-      // It may have been moved since the worker saw it, so ask the server
+      // Always ask the server where it is now. The message list can't tell: it
+      // keeps showing an email that a filter or another device has moved.
       requested = item.getAttribute('data-id');
       rcmail.http_post('plugin.ai_inbox.locate', { _id: requested }, rcmail.display_message('', 'loading'));
     });

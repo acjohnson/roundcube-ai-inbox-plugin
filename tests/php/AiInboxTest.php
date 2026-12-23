@@ -31,7 +31,7 @@ class AiInboxTest extends TestCase
     {
         rcube::get_instance()->db = $this->db = null;
         rcube::get_instance()->storage = null;
-        $_POST = $_GET = [];
+        $_POST = $_GET = $_SESSION = [];
         array_map('unlink', glob($this->file . '*'));
     }
 
@@ -187,20 +187,6 @@ class AiInboxTest extends TestCase
         $this->assertStringNotContainsString('onerror="', $html);
         // Three texts, and the title again in the label of each button
         $this->assertSame(6, substr_count($html, '&lt;img'));
-    }
-
-    /**
-     * @dataProvider folders
-     */
-    public function test_folder_uses_roundcube_naming($stored, $expected)
-    {
-        $this->item(['source_uid' => '5', 'source_folder' => $stored]);
-        $this->assertStringContainsString('data-uid="5" data-folder="' . $expected . '"', $this->render());
-    }
-
-    public function folders()
-    {
-        return [['inbox', 'INBOX'], ['Work/Bills', 'Work/Bills'], ['Entwürfe', 'Entw&amp;APw-rfe'], ['R&D', 'R&amp;-D']];
     }
 
     // --- Due dates
@@ -461,6 +447,34 @@ class AiInboxTest extends TestCase
         $storage = $this->mail(['INBOX' => [6 => $this->email(['subject' => 'Other'])], 'B&APw-ro' => [31 => $this->email()]]);
         $this->assertSame([31, 'B&APw-ro'], $this->locate());
         $this->assertSame('UNDELETED SENTON 22-Dec-2026 FROM "zoe@example.com"', $storage->criteria[0]);
+    }
+
+    /**
+     * @dataProvider folders
+     */
+    public function test_folder_uses_roundcube_naming($stored, $expected)
+    {
+        $this->processedEmail(['folder' => $stored]);
+        $this->mail([$expected => [5 => $this->email()]]);
+        $this->assertSame([5, $expected], $this->locate());
+    }
+
+    public function folders()
+    {
+        return [['inbox', 'INBOX'], ['Work/Bills', 'Work/Bills'], ['Entwürfe', 'Entw&APw-rfe'], ['R&D', 'R&-D']];
+    }
+
+    public function test_the_new_place_is_remembered_until_the_email_moves_again()
+    {
+        $this->processedEmail();
+        $this->mail(['INBOX' => [], 'Archive' => [31 => $this->email()]]);
+        $this->assertSame([31, 'Archive'], $this->locate());
+        $storage = $this->mail(['INBOX' => [], 'Archive' => [31 => $this->email()]]);
+        $this->assertSame([31, 'Archive'], $this->locate());
+        $this->assertSame([], $storage->criteria);
+
+        $this->mail(['INBOX' => [], 'Archive' => [], 'Keep' => [2 => $this->email()]]);
+        $this->assertSame([2, 'Keep'], $this->locate());
     }
 
     public function test_an_email_moved_back_is_found_under_its_new_uid()

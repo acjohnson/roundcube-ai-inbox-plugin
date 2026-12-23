@@ -129,9 +129,12 @@ class ai_inbox extends rcube_plugin
         $stored_folder = $item['source_folder'] ?: 'INBOX';
         $folder = $this->folder_id($stored_folder);
         $storage = $rcube->get_storage();
-        // Skip the cache: it may still hold a message that has been moved
-        if ($storage->get_message_headers($uid, $folder, true)) {
-            return [$uid, $folder];
+        // Where it was found last time, then where the worker saw it
+        foreach ([$_SESSION['ai_inbox_moved'][$id] ?? null, [$uid, $folder]] as $place) {
+            // Skip the cache: it may still hold a message that has been moved
+            if ($place && $storage->get_message_headers($place[0], $place[1], true)) {
+                return $place;
+            }
         }
 
         $email = $db->fetch_assoc($db->query(
@@ -159,7 +162,7 @@ class ai_inbox extends rcube_plugin
                     && $this->address($headers->from) === $sender
                     && $this->squash($headers->get('subject')) === $this->squash($email['subject'])
                 ) {
-                    return [(int) $uid, $folder];
+                    return $_SESSION['ai_inbox_moved'][$id] = [(int) $uid, $folder];
                 }
             }
         }
@@ -442,9 +445,6 @@ class ai_inbox extends rcube_plugin
                 $attrs = ['class' => 'ai-inbox-item', 'data-id' => (int) $item['id']];
                 if (!empty($item['source_uid'])) {
                     $attrs['data-uid'] = $item['source_uid'];
-                }
-                if (!empty($item['source_folder'])) {
-                    $attrs['data-folder'] = $this->folder_id($item['source_folder']);
                 }
 
                 $list .= html::tag(
