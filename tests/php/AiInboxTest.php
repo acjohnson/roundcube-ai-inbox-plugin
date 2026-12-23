@@ -1,0 +1,439 @@
+<?php
+
+use PHPUnit\Framework\TestCase;
+
+class AiInboxTest extends TestCase
+{
+    const PAGE = '<div id="folderlist-content"><div>folders</div></div><footer></footer>';
+    const ALICE = 1;
+    const BOB = 2;
+
+    private $db;
+    private $file;
+
+    protected function setUp(): void
+    {
+        // Create the file up front: Roundcube fills an empty one with its own schema
+        $this->file = tempnam(sys_get_temp_dir(), 'ai_inbox');
+        (new PDO('sqlite:' . $this->file))->exec('CREATE TABLE placeholder (id INTEGER)');
+
+        $this->db = rcube_db::factory('sqlite:///' . $this->file);
+        rcube::get_instance()->db = $this->db;
+        $this->createTables(true);
+        $this->login(self::ALICE, 'alice@example.com');
+        $this->configure(null);
+        rcube::get_instance()->config->set('timezone', 'UTC');
+    }
+
+    protected function tearDown(): void
+    {
+        rcube::get_instance()->db = $this->db = null;
+        $_POST = $_GET = [];
+        array_map('unlink', glob($this->file . '*'));
+    }
+
+    private function createTables($with_user_id)
+    {
+        $owner = $with_user_id ? 'user_id INTEGER,' : '';
+        $this->exec('DROP TABLE IF EXISTS ai_inbox_items');
+        $this->exec('DROP TABLE IF EXISTS ai_inbox_runs');
+        $this->exec("CREATE TABLE ai_inbox_items (id INTEGER PRIMARY KEY, $owner title TEXT, description TEXT,
+            due_bucket TEXT, status TEXT DEFAULT 'active', source_uid TEXT, source_folder TEXT,
+            source_subject TEXT, due_date TEXT, updated_at TEXT DEFAULT '2026-01-01 00:00:00')");
+        $this->exec("CREATE TABLE ai_inbox_runs (id INTEGER PRIMARY KEY, $owner started_at TEXT,
+            finished_at TEXT, emails_processed INTEGER, error TEXT)");
+    }
+
+    private function exec($sql, ...$params)
+    {
+        $this->assertNotFalse($this->db->query($sql, ...$params), "Test setup query failed: $sql");
+    }
+
+    private function insert($table, array $row)
+    {
+        $marks = implode(', ', array_fill(0, count($row), '?'));
+        $this->exec("INSERT INTO $table (" . implode(', ', array_keys($row)) . ") VALUES ($marks)", ...array_values($row));
+    }
+
+    private function item(array $row = [])
+    {
+        $this->insert('ai_inbox_items', $row + ['user_id' => self::ALICE, 'title' => 'Task', 'due_bucket' => 'today']);
+    }
+
+    private function finishedRun(array $row = [])
+    {
+        $this->insert('ai_inbox_runs', $row + [
+            'user_id' => self::ALICE,
+            'started_at' => '2026-01-01 00:00:00',
+            'finished_at' => date('Y-m-d H:i:s', time() - 7230),
+        ]);
+    }
+
+    private function login($id, $username)
+    {
+        rcube::get_instance()->user = new rcube_user($id, ['user_id' => $id, 'username' => $username, 'mail_host' => 'localhost', 'language' => 'en_US']);
+    }
+
+    private function configure($single_user)
+    {
+        rcube::get_instance()->config->set('ai_inbox_single_user', $single_user);
+    }
+
+    private function render($content = self::PAGE, $template = 'mail')
+    {
+        $plugin = new ai_inbox(rcube_plugin_api::get_instance());
+        return $plugin->render_page(['template' => $template, 'content' => $content, 'write' => true])['content'];
+    }
+
+    // --- Who sees what
+
+    public function test_users_see_only_their_own_items()
+    {
+        $this->item(['title' => 'Alice task']);
+        $this->item(['title' => 'Bob task', 'user_id' => self::BOB]);
+        $this->item(['title' => 'Unowned task', 'user_id' => null]);
+
+        $html = $this->render();
+        $this->assertStringContainsString('Alice task', $html);
+        $this->assertStringNotContainsString('Bob task', $html);
+        $this->assertStringNotContainsString('Unowned task', $html);
+
+        $this->login(self::BOB, 'bob@example.com');
+        $html = $this->render();
+        $this->assertStringContainsString('Bob task', $html);
+        $this->assertStringNotContainsString('Alice task', $html);
+    }
+
+    public function test_run_status_is_per_user()
+    {
+        $this->finishedRun(['user_id' => self::BOB, 'error' => 'boom']);
+        $this->assertStringNotContainsString('Last update failed', $this->render());
+    }
+
+    public function test_tables_without_user_id_show_an_error_not_the_items()
+    {
+        $this->createTables(false);
+        $this->insert('ai_inbox_items', ['title' => 'Private task', 'due_bucket' => 'today']);
+
+        $html = $this->render();
+        $this->assertStringContainsString('Could not load action items', $html);
+        $this->assertStringNotContainsString('Private task', $html);
+    }
+
+    public function test_single_user_mode_works_without_user_id_and_hides_widget_from_others()
+    {
+        $this->createTables(false);
+        $this->insert('ai_inbox_items', ['title' => 'Alice task', 'due_bucket' => 'today']);
+        $this->configure('alice@example.com');
+        $this->assertStringContainsString('Alice task', $this->render());
+
+        $this->login(self::BOB, 'bob@example.com');
+        $this->assertSame(self::PAGE, $this->render());
+    }
+
+    // --- Items
+
+    public function test_items_are_grouped_in_order()
+    {
+        foreach (['other', 'this_week', 'tomorrow', 'today'] as $bucket) {
+            $this->item(['due_bucket' => $bucket, 'title' => "Item $bucket"]);
+        }
+        $this->assertMatchesRegularExpression(
+            '/Today<.*Item today.*Tomorrow<.*Item tomorrow.*This Week<.*Item this_week.*Other<.*Item other/s',
+            $this->render()
+        );
+    }
+
+    /**
+     * @dataProvider unknownBuckets
+     */
+    public function test_unknown_bucket_is_shown_under_other($bucket)
+    {
+        $this->item(['due_bucket' => $bucket, 'title' => 'Odd one']);
+        $this->assertMatchesRegularExpression('/Other<.*Odd one/s', $this->render());
+    }
+
+    public function unknownBuckets()
+    {
+        return [['next_week'], ['Today'], [''], [null]];
+    }
+
+    public function test_only_active_items_are_shown()
+    {
+        $this->item(['title' => 'Finished', 'status' => 'completed']);
+        $this->item(['title' => 'Dropped', 'status' => 'cancelled']);
+        $html = $this->render();
+        $this->assertStringNotContainsString('Finished', $html);
+        $this->assertStringNotContainsString('Dropped', $html);
+    }
+
+    public function test_email_content_is_escaped()
+    {
+        $xss = '<img src=x onerror="alert(1)">';
+        $this->item([
+            'title' => $xss, 'description' => $xss, 'source_subject' => $xss,
+            'source_uid' => '"><script>', 'source_folder' => '"><script>',
+        ]);
+        $html = $this->render();
+        $this->assertStringNotContainsString('<img', $html);
+        $this->assertStringNotContainsString('<script', $html);
+        $this->assertStringNotContainsString('onerror="', $html);
+        // Three texts, and the title again in the label of each button
+        $this->assertSame(6, substr_count($html, '&lt;img'));
+    }
+
+    /**
+     * @dataProvider folders
+     */
+    public function test_folder_uses_roundcube_naming($stored, $expected)
+    {
+        $this->item(['source_uid' => '5', 'source_folder' => $stored]);
+        $this->assertStringContainsString('data-uid="5" data-folder="' . $expected . '"', $this->render());
+    }
+
+    public function folders()
+    {
+        return [['inbox', 'INBOX'], ['Work/Bills', 'Work/Bills'], ['Entwürfe', 'Entw&amp;APw-rfe'], ['R&D', 'R&amp;-D']];
+    }
+
+    // --- Due dates
+
+    private function dueIn($days, $tz = 'UTC')
+    {
+        return (new DateTime("$days days", new DateTimeZone($tz)))->format('Y-m-d');
+    }
+
+    /**
+     * @dataProvider dueDates
+     */
+    public function test_due_date_decides_the_group_over_a_stale_bucket($days, $label)
+    {
+        $this->item(['title' => 'Dated', 'due_date' => $this->dueIn($days), 'due_bucket' => 'stale']);
+        $html = $this->render();
+        $this->assertSame(1, substr_count($html, 'ai-inbox-section-title'));
+        $this->assertStringContainsString(">$label</div>", $html);
+    }
+
+    public function dueDates()
+    {
+        return [
+            [-400, 'Overdue'], [-1, 'Overdue'], [0, 'Today'], [1, 'Tomorrow'],
+            [2, 'This Week'], [7, 'This Week'], [8, 'Other'],
+        ];
+    }
+
+    /**
+     * These two zones are 25 hours apart, so their dates always differ.
+     */
+    public function test_today_follows_the_users_timezone()
+    {
+        $this->item(['due_date' => $this->dueIn(0, 'Pacific/Kiritimati')]);
+        rcube::get_instance()->config->set('timezone', 'Pacific/Kiritimati');
+        $this->assertStringContainsString('>Today</div>', $this->render());
+        rcube::get_instance()->config->set('timezone', 'Pacific/Pago_Pago');
+        $this->assertStringNotContainsString('>Today</div>', $this->render());
+    }
+
+    /**
+     * @dataProvider invalidDates
+     */
+    public function test_without_a_valid_date_the_bucket_is_used($date)
+    {
+        $this->item(['due_date' => $date, 'due_bucket' => 'tomorrow']);
+        $this->assertStringContainsString('>Tomorrow</div>', $this->render());
+    }
+
+    public function invalidDates()
+    {
+        return [[null], [''], ['0000-00-00'], ['2026-02-31'], ['soon']];
+    }
+
+    public function test_works_with_a_worker_that_has_no_due_date_column()
+    {
+        $this->exec('ALTER TABLE ai_inbox_items RENAME TO old_items');
+        $this->exec('CREATE TABLE ai_inbox_items AS SELECT id, user_id, title, description, due_bucket, status,
+            source_uid, source_folder, source_subject, updated_at FROM old_items');
+        $this->item(['title' => 'Undated', 'status' => 'active']);
+        $this->assertMatchesRegularExpression('/Today<.*Undated/s', $this->render());
+    }
+
+    public function test_items_are_sorted_by_due_date_with_undated_last()
+    {
+        $this->item(['title' => 'Undated', 'due_bucket' => 'this_week']);
+        $this->item(['title' => 'Later', 'due_date' => $this->dueIn(5)]);
+        $this->item(['title' => 'Sooner', 'due_date' => $this->dueIn(3)]);
+        $this->assertMatchesRegularExpression('/Sooner.*Later.*Undated/s', $this->render());
+    }
+
+    public function test_due_date_uses_the_users_date_format()
+    {
+        rcube::get_instance()->config->set('date_format', 'd.m.Y');
+        $this->item(['due_date' => '2020-03-09']);
+        $this->assertStringContainsString('Due 09.03.2020', $this->render());
+    }
+
+    // --- Done, dismiss, undo
+
+    private function update($id, $status, $method = 'POST')
+    {
+        $GLOBALS['_' . $method] = ['_id' => (string) $id, '_status' => $status];
+        $output = new class {
+            public $sent = [];
+            public function command(...$args) { $this->sent[] = $args; }
+            public function show_message($message, $type) { $this->sent[] = [$type]; }
+            public function get_charset() { return RCUBE_CHARSET; }
+            public function send() { $this->sent[] = ['send']; }
+        };
+        $rcube = rcube::get_instance();
+        $rcube->output = $output;
+        (new ai_inbox(rcube_plugin_api::get_instance()))->update_item();
+        $rcube->output = null;
+        $_POST = $_GET = [];
+        return $output->sent;
+    }
+
+    private function status($id)
+    {
+        return $this->db->fetch_assoc($this->db->query('SELECT status FROM ai_inbox_items WHERE id = ?', $id))['status'];
+    }
+
+    /**
+     * @dataProvider resolutions
+     */
+    public function test_item_can_be_resolved_and_restored($status)
+    {
+        $this->item(['id' => 7, 'title' => 'Mine']);
+        $this->item(['id' => 8, 'title' => 'Untouched']);
+
+        $sent = $this->update(7, $status);
+        $this->assertSame([['plugin.ai_inbox_updated', ['id' => 7, 'status' => $status]], ['send']], $sent);
+        $this->assertSame($status, $this->status(7));
+        $this->assertSame('active', $this->status(8));
+        $this->assertStringNotContainsString('Mine', $this->render());
+
+        $this->update(7, 'active');
+        $this->assertStringContainsString('Mine', $this->render());
+    }
+
+    public function resolutions()
+    {
+        return [['completed'], ['cancelled']];
+    }
+
+    public function test_repeating_an_update_is_not_an_error()
+    {
+        $this->item(['id' => 7]);
+        $this->update(7, 'completed');
+        $this->assertSame('plugin.ai_inbox_updated', $this->update(7, 'completed')[0][0]);
+    }
+
+    public function test_another_users_item_cannot_be_changed()
+    {
+        $this->item(['id' => 7, 'user_id' => self::BOB]);
+        $this->item(['id' => 8, 'user_id' => null]);
+        $this->assertSame([['error'], ['send']], $this->update(7, 'completed'));
+        $this->assertSame([['error'], ['send']], $this->update(8, 'completed'));
+        $this->assertSame('active', $this->status(7));
+        $this->assertSame('active', $this->status(8));
+    }
+
+    public function test_single_user_mode_only_lets_that_user_change_items()
+    {
+        $this->item(['id' => 7, 'user_id' => null]);
+        $this->configure('alice@example.com');
+        $this->login(self::BOB, 'bob@example.com');
+        $this->assertSame([['error'], ['send']], $this->update(7, 'completed'));
+        $this->assertSame('active', $this->status(7));
+
+        $this->login(self::ALICE, 'alice@example.com');
+        $this->update(7, 'completed');
+        $this->assertSame('completed', $this->status(7));
+    }
+
+    public function test_invalid_requests_change_nothing()
+    {
+        $this->item(['id' => 7]);
+        $this->assertSame([['error'], ['send']], $this->update(7, 'bogus'));
+        $this->assertSame([['error'], ['send']], $this->update(99, 'completed'));
+        // Roundcube's CSRF check doesn't cover GET
+        $this->assertSame([['error'], ['send']], $this->update(7, 'completed', 'GET'));
+        $this->assertSame('active', $this->status(7));
+    }
+
+    // --- Status
+
+    public function test_empty_states()
+    {
+        $html = $this->render();
+        $this->assertStringContainsString('No updates yet', $html);
+        $this->assertStringNotContainsString('ai-inbox-version', $html, 'Unreplaced version placeholder is shown');
+        $this->finishedRun();
+        $html = $this->render();
+        $this->assertStringContainsString('No action items', $html);
+        $this->assertStringContainsString('2h ago', $html);
+    }
+
+    public function test_missing_items_table_is_reported()
+    {
+        $this->exec('DROP TABLE ai_inbox_items');
+        $html = $this->render();
+        $this->assertStringContainsString('Could not load action items', $html);
+        $this->assertStringNotContainsString('No action items', $html);
+    }
+
+    public function test_missing_runs_table_is_reported_and_items_still_shown()
+    {
+        $this->exec('DROP TABLE ai_inbox_runs');
+        $this->item();
+        $html = $this->render();
+        $this->assertStringContainsString('Could not check the last update', $html);
+        $this->assertStringContainsString('Task', $html);
+    }
+
+    public function test_failed_run_is_reported_without_details_even_while_the_next_one_runs()
+    {
+        $this->finishedRun(['error' => 'https://llm.internal refused']);
+        $this->finishedRun(['started_at' => '2026-01-02 00:00:00', 'finished_at' => null]);
+        $this->item();
+        $html = $this->render();
+        $this->assertStringContainsString('Last update failed', $html);
+        $this->assertStringContainsString('Task', $html);
+        $this->assertStringNotContainsString('llm.internal', $html);
+    }
+
+    /**
+     * @dataProvider ages
+     */
+    public function test_relative_time($seconds, $expected)
+    {
+        $this->finishedRun(['finished_at' => date('Y-m-d H:i:s', time() - $seconds)]);
+        $this->assertStringContainsString(">$expected</span>", $this->render());
+    }
+
+    public function ages()
+    {
+        return [[5, 'just now'], [330, '5m ago'], [7230, '2h ago'], [3 * 86400 + 60, '3d ago']];
+    }
+
+    // --- Placement
+
+    public function test_widget_follows_the_folder_list()
+    {
+        $html = $this->render('<div id="folderlist-content"><div><div>a</div></div><div>b</div></div><footer></footer>');
+        $this->assertStringContainsString('<div>b</div></div><div id="ai-inbox-widget"', $html);
+        $this->assertStringEndsWith('</div><footer></footer>', $html);
+    }
+
+    public function test_other_pages_are_untouched()
+    {
+        $this->assertSame(self::PAGE, $this->render(self::PAGE, 'compose'));
+        $this->assertSame('<p>no sidebar</p>', $this->render('<p>no sidebar</p>'));
+    }
+
+    public function test_elastic_mail_template_has_the_anchor()
+    {
+        $template = RCUBE_LIB_DIR . '../../../skins/elastic/templates/mail.html';
+        $this->assertFileExists($template);
+        $this->assertStringContainsString('id="ai-inbox-widget"', $this->render(file_get_contents($template)));
+    }
+}

@@ -1,56 +1,32 @@
 # AI Inbox for Roundcube
 
-A Roundcube plugin that displays LLM-generated action items in the sidebar. Items are extracted from your email by an external Python worker and grouped by urgency (Today, Tomorrow, This Week, Other).
+A Roundcube plugin that displays LLM-generated action items in the sidebar. Items are extracted from your email by an external Python worker and grouped by urgency (Overdue, Today, Tomorrow, This Week, Other).
 
 ## How It Works
 
 1. An external Python worker periodically scans your mailbox, uses an LLM to extract actionable items, and writes them to the Roundcube database.
-2. This plugin reads those items and renders them in the Roundcube sidebar, grouped by due date bucket.
+2. This plugin reads those items and renders them in the Roundcube sidebar, grouped by due date. You can mark items done or dismiss them.
 
 ## Requirements
 
 - PHP >= 7.4
 - Roundcube >= 1.5
-- A Python worker that populates the `ai_inbox_items` and `ai_inbox_runs` tables
-
-## Database Schema
-
-The plugin expects the following tables in the Roundcube database:
-
-### `ai_inbox_items`
-
-| Column | Type | Description |
-|--------|------|-------------|
-| `id` | INT (PK) | Unique identifier |
-| `title` | VARCHAR | Short action item title |
-| `description` | TEXT | Optional longer description |
-| `due_bucket` | ENUM | One of: `today`, `tomorrow`, `this_week`, `other` |
-| `status` | VARCHAR | `active` or `done` |
-| `source_subject` | VARCHAR | Subject line of the source email |
-| `updated_at` | DATETIME | Last update timestamp |
-
-### `ai_inbox_runs`
-
-| Column | Type | Description |
-|--------|------|-------------|
-| `id` | INT (PK) | Unique identifier |
-| `started_at` | DATETIME | When the worker run started |
-| `finished_at` | DATETIME | When the worker run finished |
-| `emails_processed` | INT | Number of emails processed |
-| `error` | TEXT | Error message if the run failed |
+- A worker that populates the `ai_inbox_items` and `ai_inbox_runs` tables, such as [roundcube-ai-inbox](https://github.com/acjohnson/roundcube-ai-inbox)
 
 ## Installation
 
-### Via Composer (Roundcube plugin installer)
+### Via Composer
+
+The package isn't on Packagist, so add this repository first. Run both commands from the Roundcube root directory:
 
 ```bash
-cd /path/to/roundcube/plugins
-composer require acjohnson/ai_inbox
+composer config repositories.ai_inbox vcs https://github.com/acjohnson/roundcube-ai-inbox-plugin
+composer require acjohnson/ai_inbox:dev-master
 ```
 
 ### Manual
 
-1. Clone or copy this repository into your Roundcube `plugins/` directory:
+1. Clone this repository into your Roundcube `plugins/` directory:
    ```bash
    git clone https://github.com/acjohnson/roundcube-ai-inbox-plugin.git plugins/ai_inbox
    ```
@@ -58,19 +34,92 @@ composer require acjohnson/ai_inbox
    ```php
    $config['plugins'] = array_merge($config['plugins'], ['ai_inbox']);
    ```
-3. Ensure the database tables exist (see schema above).
+
+Then choose who sees the items, below.
 
 ## Configuration
 
-No additional plugin configuration is required. The plugin reads directly from the shared Roundcube database.
+Action items summarise private email, so the plugin must know whose they are. Copy `config.inc.php.dist` to `config.inc.php` in the plugin directory and set `ai_inbox_single_user`:
+
+| Value | Mode | Who sees items |
+|-------|------|----------------|
+| `null` (default) | Per-user | Each user sees only rows with their own `user_id`. |
+| `'someone@example.com'` | Single-user | That user sees every row. The widget is hidden from everyone else. The value must match `username` in Roundcube's `users` table exactly. |
+
+Use the default with an up-to-date [roundcube-ai-inbox](https://github.com/acjohnson/roundcube-ai-inbox) worker, which records each item's owner. To serve several users, run one worker per mailbox.
+
+Single-user mode is for workers that don't write `user_id`, and for upgrading.
+
+### Upgrading from a version without `user_id`
+
+Existing rows have no owner, so per-user mode won't show them.
+
+1. Set `ai_inbox_single_user` to your username, then upgrade the plugin.
+2. Upgrade the worker, following its [upgrade notes](https://github.com/acjohnson/roundcube-ai-inbox#upgrading). It adds the new columns, and can assign the existing rows to you.
+3. Once your rows have a `user_id`, set `ai_inbox_single_user` back to `null`.
+
+## Database Schema
+
+The worker creates and fills these tables, in the same database as Roundcube. The plugin uses the columns listed here, and only ever changes `status`.
+
+### `ai_inbox_items`
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `id` | INT (PK) | Unique identifier |
+| `user_id` | INT UNSIGNED | Owner: `user_id` in Roundcube's `users` table. Per-user mode only. |
+| `title` | TEXT | Short action item title |
+| `description` | TEXT | Optional longer description |
+| `due_date` | DATE | Optional. When set, it decides the group, using the user's Roundcube timezone. |
+| `due_bucket` | VARCHAR | Group for items without a `due_date`: `today`, `tomorrow`, `this_week` or `other`. Anything else is shown under Other. |
+| `status` | VARCHAR | Only `active` items are shown. Done sets `completed`, Dismiss sets `cancelled`, and Undo sets `active`. |
+| `source_uid` | VARCHAR | IMAP UID of the source email. Items without one aren't clickable. |
+| `source_folder` | VARCHAR | Folder of the source email, in UTF-8. Defaults to `INBOX`. |
+| `source_subject` | TEXT | Subject line of the source email |
+| `updated_at` | DATETIME | Last update timestamp |
+
+### `ai_inbox_runs`
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `id` | INT (PK) | Unique identifier |
+| `user_id` | INT UNSIGNED | Whose mailbox the run processed. Per-user mode only. |
+| `started_at` | DATETIME | When the worker run started |
+| `finished_at` | DATETIME | When the worker run finished, `NULL` while running |
+| `error` | TEXT | Error message if the run failed |
 
 ## Sidebar Output
 
 The widget appears below the folder list in the sidebar and shows:
 
 - A header with the last run timestamp (e.g. "2h ago")
-- Items grouped into sections: **Today**, **Tomorrow**, **This Week**, **Other**
-- Each item displays its title, optional description, and source email subject
+- Items grouped into sections: **Overdue** (before today), **Today**, **Tomorrow**, **This Week** (the next 7 days), **Other**
+- Each item displays its title, optional description, due date, and source email subject
+- Clicking an item opens its source email
+- **Done** and **Dismiss** resolve an item. **Undo** is available until the page is reloaded.
+
+### Messages
+
+| Message | Meaning |
+|---------|---------|
+| No updates yet | The worker hasn't finished a run for this user |
+| Last update failed | The latest run ended with an error. See `ai_inbox_runs.error`. |
+| Could not load action items | The database query failed, for example because a table or `user_id` is missing. See Roundcube's error log. |
+| Could not check the last update | Same, for the `ai_inbox_runs` table |
+
+## Development
+
+The tests run the plugin against real Roundcube source code, so you need a checkout of it. No mail server or Roundcube setup is required.
+
+```bash
+git clone --depth 1 -b release-1.6 https://github.com/roundcube/roundcubemail.git /tmp/roundcube
+export ROUNDCUBE_DIR=/tmp/roundcube
+
+phpunit                  # PHPUnit 9.6, needs the pdo_sqlite extension
+npm install && npm test  # needs Node 22.22 or 24.15 and up
+```
+
+If the plugin is already in a Roundcube install's `plugins/` directory, you can leave out `ROUNDCUBE_DIR`. The PHP tests print a few database errors on purpose.
 
 ## License
 

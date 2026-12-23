@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "description": "Development tooling for the AI Inbox plugin tests",
+  "scripts": {
+    "test": "node --test tests/js/*.test.js"
+  },
+  "devDependencies": {
+    "jquery": "^3.7.1",
+    "jsdom": "^31.3.0"
+  }
+}

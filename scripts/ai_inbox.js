@@ -4,40 +4,37 @@
   var MIN_HEIGHT = 50;
   var MAX_HEIGHT = 600;
 
-  function getCurrentFolder() {
-    if (typeof rcmail.get_folder === 'function') {
-      return rcmail.get_folder();
-    }
-    return (rcmail.env && rcmail.env.folder) || '';
-  }
-
   function openEmail(uid, folder) {
-    var targetFolder = (folder || 'INBOX').toLowerCase();
-    var currentFolder = (getCurrentFolder() || '').toLowerCase();
+    var list = rcmail.message_list;
 
-    if (targetFolder !== currentFolder) {
-      // Switch to the target folder, then select the message once the list loads
-      rcmail.select_folder(folder);
-      var start = Date.now();
-      var timer = setInterval(function () {
-        if (Date.now() - start > 5000) {
-          clearInterval(timer);
-          return;
-        }
-        var f = (getCurrentFolder() || '').toLowerCase();
-        if (f === targetFolder && rcmail.env.records && rcmail.env.records.length > 0) {
-          clearInterval(timer);
-          rcmail.select_message(uid);
-        }
-      }, 100);
+    // Already listed and the preview pane is on: select it like a normal click
+    if (list && rcmail.env.contentframe && rcmail.env.mailbox === folder && list.rows[uid]) {
+      if (String(list.get_single_selection()) === String(uid)) {
+        // Selecting it again would be a no-op, so show the preview directly
+        rcmail.show_message(uid, false, true);
+      } else {
+        list.select(uid);
+      }
+      return;
+    }
+
+    // Otherwise (other folder, other page, search results, no preview pane)
+    // open the full message, as double-clicking it in the list would
+    var url = rcmail.url('show', {
+      _uid: uid,
+      _mbox: folder,
+      _caps: rcmail.browser_capabilities()
+    });
+    if (rcmail.env.message_extwin) {
+      rcmail.open_window(url, true);
     } else {
-      rcmail.select_message(uid);
+      rcmail.location_href(url, window, true);
     }
   }
 
   function init() {
     var widget = document.getElementById('ai-inbox-widget');
-    if (!widget) return;
+    if (!widget || typeof rcmail === 'undefined') return;
 
     var handle = widget.querySelector('.ai-inbox-resize-handle');
     var header = widget.querySelector('.ai-inbox-header');
@@ -81,13 +78,34 @@
       });
     }
 
-    // Click-to-open-email (event delegation for robustness)
+    // The server confirmed a status change
+    rcmail.addEventListener('plugin.ai_inbox_updated', function (data) {
+      var item = widget.querySelector('.ai-inbox-item[data-id="' + data.id + '"]');
+      if (!item) return;
+      var hadFocus = item.contains(document.activeElement);
+      item.classList.toggle('resolved', data.status !== 'active');
+      if (hadFocus) {
+        // The button just used is now hidden: keep keyboard users in place
+        item.querySelector(data.status === 'active' ? '[data-status="completed"]' : '[data-status="active"]').focus();
+      }
+    });
+
     widget.addEventListener('click', function (e) {
+      var button = e.target.closest('.ai-inbox-action');
+      if (button) {
+        rcmail.http_post('plugin.ai_inbox.update', {
+          _id: button.closest('.ai-inbox-item').getAttribute('data-id'),
+          _status: button.getAttribute('data-status')
+        }, rcmail.display_message('', 'loading'));
+        return;
+      }
+
+      // Anywhere else on an item opens its email
       var item = e.target.closest('.ai-inbox-item[data-uid]');
       if (!item) return;
       var uid = parseInt(item.getAttribute('data-uid'), 10);
       var folder = item.getAttribute('data-folder') || 'INBOX';
-      if (typeof rcmail === 'undefined' || isNaN(uid)) return;
+      if (isNaN(uid)) return;
       openEmail(uid, folder);
     });
   }

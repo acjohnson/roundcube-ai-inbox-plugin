@@ -1,0 +1,62 @@
+name: Tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  php:
+    name: PHP ${{ matrix.php }}, Roundcube ${{ matrix.roundcube }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { php: '7.4', roundcube: '1.5' }
+          - { php: '7.4', roundcube: '1.6' }
+          - { php: '8.3', roundcube: '1.6' }
+          - { php: '8.4', roundcube: '1.7' }
+          - { php: '8.5', roundcube: '1.7' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: roundcube/roundcubemail
+          ref: release-${{ matrix.roundcube }}
+          path: .roundcube
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring, pdo_sqlite
+          tools: phpunit:9.6
+          coverage: none
+      - run: phpunit
+        env:
+          ROUNDCUBE_DIR: ${{ github.workspace }}/.roundcube
+
+  js:
+    name: JS, Roundcube ${{ matrix.roundcube }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        roundcube: ['1.5', '1.6', '1.7']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: roundcube/roundcubemail
+          ref: release-${{ matrix.roundcube }}
+          path: .roundcube
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+        env:
+          ROUNDCUBE_DIR: ${{ github.workspace }}/.roundcube
