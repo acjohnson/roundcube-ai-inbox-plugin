@@ -35,32 +35,36 @@ composer require acjohnson/ai_inbox:dev-master
    $config['plugins'] = array_merge($config['plugins'], ['ai_inbox']);
    ```
 
-Then choose who sees the items, below.
-
 ## Configuration
 
-Action items summarise private email, so the plugin must know whose they are. Copy `config.inc.php.dist` to `config.inc.php` in the plugin directory and set `ai_inbox_single_user`:
+Action items summarise private email, so each user sees only their own. With an up-to-date worker there is nothing to configure.
+
+To change who sees items, copy `config.inc.php.dist` to `config.inc.php` in the plugin directory (on the Roundcube server, not the worker) and set `ai_inbox_single_user`:
 
 | Value | Mode | Who sees items |
 |-------|------|----------------|
 | `null` (default) | Per-user | Each user sees only rows with their own `user_id`. |
 | `'someone@example.com'` | Single-user | That user sees every row. The widget is hidden from everyone else. The value must match `username` in Roundcube's `users` table exactly. |
 
-Use the default with an up-to-date [roundcube-ai-inbox](https://github.com/acjohnson/roundcube-ai-inbox) worker, which records each item's owner. To serve several users, run one worker per mailbox.
+The [roundcube-ai-inbox](https://github.com/acjohnson/roundcube-ai-inbox) worker records each item's owner. To serve several users, run one worker per mailbox.
 
-Single-user mode is for workers that don't write `user_id`, and for upgrading.
+Single-user mode is only for workers that don't write `user_id`.
+
+You can also set this option in Roundcube's own `config/config.inc.php`, or with the environment variable `ROUNDCUBE_AI_INBOX_SINGLE_USER`.
 
 ### Upgrading from a version without `user_id`
 
-Existing rows have no owner, so per-user mode won't show them.
+Existing rows have no owner, and per-user mode won't show them. Upgrade the worker first:
 
-1. Set `ai_inbox_single_user` to your username, then upgrade the plugin.
-2. Upgrade the worker, following its [upgrade notes](https://github.com/acjohnson/roundcube-ai-inbox#upgrading). It adds the new columns, and can assign the existing rows to you.
-3. Once your rows have a `user_id`, set `ai_inbox_single_user` back to `null`.
+1. Upgrade the worker and assign the existing rows to your user, following its [upgrade notes](https://github.com/acjohnson/roundcube-ai-inbox#upgrading). The old plugin keeps working meanwhile.
+2. Check that rows in `ai_inbox_items` have a `user_id`.
+3. Upgrade the plugin. It needs no configuration.
 
 ## Database Schema
 
 The worker creates and fills these tables, in the same database as Roundcube. The plugin uses the columns listed here, and only ever changes `status`.
+
+It also saves each user's current timezone as `ai_inbox_timezone` in their Roundcube preferences (`users.preferences`), so that a worker can use it.
 
 ### `ai_inbox_items`
 

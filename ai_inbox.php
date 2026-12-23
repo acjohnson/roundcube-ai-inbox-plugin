@@ -42,6 +42,7 @@ class ai_inbox extends rcube_plugin
             return $args;
         }
 
+        $this->share_timezone();
         $widget = $this->build_widget();
         $args['content'] = $this->inject_after_div($args['content'], 'folderlist-content', $widget);
 
@@ -209,12 +210,30 @@ class ai_inbox extends rcube_plugin
      */
     private function today()
     {
+        return (new DateTime('now', $this->timezone()))->format('Y-m-d');
+    }
+
+    private function timezone()
+    {
         try {
-            $tz = new DateTimeZone((string) rcube::get_instance()->config->get('timezone'));
+            return new DateTimeZone((string) rcube::get_instance()->config->get('timezone'));
         } catch (Exception $e) {
-            $tz = new DateTimeZone('UTC');
+            return new DateTimeZone('UTC');
         }
-        return (new DateTime('now', $tz))->format('Y-m-d');
+    }
+
+    /**
+     * Save the user's timezone where the worker can read it. By default
+     * Roundcube detects it from the browser and keeps it only in the session.
+     */
+    private function share_timezone()
+    {
+        $user = rcube::get_instance()->user;
+        $timezone = $this->timezone()->getName();
+        $prefs = $user->get_prefs();
+        if (($prefs['ai_inbox_timezone'] ?? null) !== $timezone) {
+            $user->save_prefs(['ai_inbox_timezone' => $timezone], true);
+        }
     }
 
     /**

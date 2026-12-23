@@ -19,6 +19,8 @@ class AiInboxTest extends TestCase
 
         $this->db = rcube_db::factory('sqlite:///' . $this->file);
         rcube::get_instance()->db = $this->db;
+        $this->exec('CREATE TABLE users (user_id INTEGER PRIMARY KEY, preferences TEXT, language TEXT)');
+        $this->exec('INSERT INTO users (user_id, preferences) VALUES (1, ?), (2, ?)', serialize(['skin' => 'elastic']), '');
         $this->createTables(true);
         $this->login(self::ALICE, 'alice@example.com');
         $this->configure(null);
@@ -71,7 +73,8 @@ class AiInboxTest extends TestCase
 
     private function login($id, $username)
     {
-        rcube::get_instance()->user = new rcube_user($id, ['user_id' => $id, 'username' => $username, 'mail_host' => 'localhost', 'language' => 'en_US']);
+        $prefs = $this->db->fetch_assoc($this->db->query('SELECT preferences FROM users WHERE user_id = ?', $id))['preferences'];
+        rcube::get_instance()->user = new rcube_user($id, ['user_id' => $id, 'preferences' => $prefs, 'username' => $username, 'mail_host' => 'localhost', 'language' => 'en_US']);
     }
 
     private function configure($single_user)
@@ -270,6 +273,25 @@ class AiInboxTest extends TestCase
         rcube::get_instance()->config->set('date_format', 'd.m.Y');
         $this->item(['due_date' => '2020-03-09']);
         $this->assertStringContainsString('Due 09.03.2020', $this->render());
+    }
+
+    public function test_timezone_is_saved_for_the_worker_and_other_preferences_kept()
+    {
+        $saved = function ($id) {
+            return $this->db->fetch_assoc($this->db->query('SELECT preferences FROM users WHERE user_id = ?', $id))['preferences'];
+        };
+        foreach (['America/Chicago', 'Europe/Berlin'] as $timezone) {
+            rcube::get_instance()->config->set('timezone', $timezone);
+            $this->render();
+            $this->assertEquals(['skin' => 'elastic', 'ai_inbox_timezone' => $timezone], unserialize($saved(self::ALICE)));
+        }
+        $this->assertSame('', $saved(self::BOB));
+
+        // Nothing is written while the timezone stays the same
+        $this->login(self::ALICE, 'alice@example.com');
+        $this->exec('UPDATE users SET language = ?', 'marker');
+        $this->render();
+        $this->assertSame('marker', $this->db->fetch_assoc($this->db->query('SELECT language FROM users WHERE user_id = 1'))['language']);
     }
 
     // --- Done, dismiss, undo
