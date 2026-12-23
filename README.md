@@ -111,7 +111,7 @@ The widget appears below the folder list in the sidebar and shows:
 - Items grouped into sections: **Overdue** (before today), **Today**, **Tomorrow**, **This Week** (the next 7 days), **Other**
 - Each item displays its title, optional description, due date, and source email subject
 - Clicking an item shows its source email in the preview pane, or as a full page if the pane is off. The message list stays as it is.
-- If the email isn't in the list you're viewing, the toolbar's Delete, Move, Mark and Forward are disabled. Open the email in a new window to use them.
+- The toolbar acts on the email shown, even if it isn't in the list you're viewing.
 - **Done** and **Dismiss** resolve an item. **Undo** is available until the page is reloaded.
 
 ### Messages

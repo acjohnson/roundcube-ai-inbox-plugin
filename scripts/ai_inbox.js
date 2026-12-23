@@ -4,9 +4,11 @@
   var MIN_HEIGHT = 50;
   var MAX_HEIGHT = 600;
 
-  // Uses get_single_uid(), so these work for an email that isn't in the list.
-  // Delete, move, mark and forward need a list selection and stay disabled.
-  var PREVIEW_COMMANDS = ['reply', 'reply-all', 'open', 'viewsource', 'download'];
+  // Toolbar commands for an email that isn't in the list. Roundcube asks
+  // get_single_uid() which email some of them are for. The others only know the
+  // list selection, so initToolbar() handles those.
+  var COMMANDS = ['open', 'edit', 'viewsource', 'download', 'print', 'mark', 'copy', 'move', 'delete'];
+  var ANSWER_COMMANDS = ['reply', 'reply-all', 'forward', 'forward-inline', 'forward-attachment', 'bounce'];
 
   // Email shown in the preview pane without being selected in the list, in the
   // "uid-folder" form Roundcube uses for lists spanning several folders
@@ -43,9 +45,117 @@
     // Keep the list as it is, but deselect, so that the toolbar can't act on
     // a different email than the one shown
     if (rcmail.message_list) rcmail.message_list.clear_selection();
+    rcmail.select_all_mode = false; // or requests would be for the whole folder
     unlisted = id;
     rcmail.show_message(id, false, true);
-    rcmail.enable_command(PREVIEW_COMMANDS, folder !== rcmail.env.drafts_mailbox);
+    rcmail.enable_command(COMMANDS, true);
+    rcmail.enable_command(ANSWER_COMMANDS, folder !== rcmail.env.drafts_mailbox);
+  }
+
+  // The email in the preview pane, if it isn't one selected in the list
+  function shownUnlisted() {
+    var list = rcmail.message_list;
+    // Roundcube clears preview_id when it empties the pane
+    return unlisted && rcmail.preview_id === unlisted && !(list && list.get_selection().length) ? unlisted : null;
+  }
+
+  function initToolbar() {
+    var env = rcmail.env;
+    var refreshAfter = null;
+
+    rcmail.addEventListener('get_single_uid', function (data) {
+      if (!data.uid) return shownUnlisted() || undefined;
+    });
+
+    // Run instead of Roundcube's own command while such an email is shown.
+    // The argument is the command's own, or the click event if it has none.
+    function handle(command, handler) {
+      rcmail.addEventListener('before' + command, function (arg) {
+        var id = shownUnlisted();
+        if (!id) return;
+        handler(id, rcmail.get_message_mailbox(id), arg);
+        return false; // skip Roundcube's own
+      });
+    }
+
+    function post(action, id, data, message) {
+      data = rcmail.selection_post_data(data);
+      data._uid = [id]; // a list, as folder names can contain commas
+      rcmail.http_post(action, data, rcmail.display_message(message, 'loading'));
+    }
+
+    // The email leaves its folder: close it, and reload the list because the
+    // server assumes that a listed email is gone
+    function remove(action, id, data, message) {
+      refreshAfter = action;
+      post(action, id, data, message);
+      rcmail.enable_command(env.message_commands, false);
+      rcmail.show_contentframe(false);
+    }
+    ['move', 'delete', 'mark'].forEach(function (action) {
+      rcmail.addEventListener('responseafter' + action, function () {
+        if (refreshAfter !== action) return;
+        refreshAfter = null;
+        rcmail.refresh_list();
+      });
+    });
+
+    function mark(id, flag) {
+      if (flag === 'delete' && env.skip_deleted) {
+        remove('mark', id, { _flag: flag }, 'markingmessage');
+        return;
+      }
+      post('mark', id, { _flag: flag }, 'markingmessage');
+      if (/flagged$/.test(flag)) {
+        var frame = rcmail.get_frame_window(env.contentframe);
+        // Not there yet if the email is still loading
+        if (frame && frame.document.body) frame.document.body.classList.toggle('status-flagged', flag === 'flagged');
+      }
+    }
+
+    handle('mark', function (id, folder, flag) {
+      if (typeof flag === 'string') mark(id, flag);
+    });
+
+    ['move', 'copy'].forEach(function (action) {
+      handle(action, function (id, folder, arg) {
+        function run(target) {
+          if (target === folder) return;
+          var data = { _target_mbox: target };
+          if (action === 'move') remove(action, id, data, 'movingmessage');
+          else post(action, id, data, 'copyingmessage');
+        }
+        if (typeof arg === 'string') run(arg);
+        else rcmail.folder_selector(arg, run);
+      });
+    });
+
+    // Same rules as Roundcube's delete_messages()
+    handle('delete', function (id, folder, event) {
+      var destroy = function () { remove('delete', id, {}, 'deletingmessage'); };
+      if (env.flag_for_deletion) {
+        mark(id, 'delete');
+      } else if (!env.trash_mailbox || folder === env.trash_mailbox || (env.delete_junk && folder === env.junk_mailbox)) {
+        destroy();
+      } else if (event && event.shiftKey) {
+        rcmail.confirm_dialog(rcmail.get_label('deletemessagesconfirm'), 'delete', destroy);
+      } else {
+        remove('move', id, { _target_mbox: env.trash_mailbox }, 'movingmessage');
+      }
+    });
+
+    ['forward', 'forward-inline', 'forward-attachment'].forEach(function (command) {
+      handle(command, function (id, folder, arg) {
+        var url = { _forward_uid: parseInt(id, 10), _mbox: folder };
+        // The menu's entries have an argument, the button follows the preference
+        if (command === 'forward-attachment' || (typeof arg !== 'string' && env.forward_attachment)) url._attachment = 1;
+        rcmail.open_compose_step(url);
+      });
+    });
+
+    handle('print', function (id) {
+      rcmail.open_window(rcmail.url('print', rcmail.params_from_uid(id)), true, true);
+    });
   }
 
   function init() {
@@ -106,11 +216,7 @@
       }
     });
 
-    // Tell the toolbar which email the preview pane shows
-    rcmail.addEventListener('get_single_uid', function (data) {
-      // Roundcube clears preview_id when it empties the pane
-      if (!data.uid && unlisted && rcmail.preview_id === unlisted) return unlisted;
-    });
+    initToolbar();
 
     // The server found where an item's email is now
     var requested = null;
