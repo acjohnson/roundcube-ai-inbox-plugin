@@ -4,6 +4,37 @@
   var MIN_HEIGHT = 50;
   var MAX_HEIGHT = 600;
 
+  function getCurrentFolder() {
+    if (typeof rcmail.get_folder === 'function') {
+      return rcmail.get_folder();
+    }
+    return (rcmail.env && rcmail.env.folder) || '';
+  }
+
+  function openEmail(uid, folder) {
+    var targetFolder = (folder || 'INBOX').toLowerCase();
+    var currentFolder = (getCurrentFolder() || '').toLowerCase();
+
+    if (targetFolder !== currentFolder) {
+      // Switch to the target folder, then select the message once the list loads
+      rcmail.select_folder(folder);
+      var start = Date.now();
+      var timer = setInterval(function () {
+        if (Date.now() - start > 5000) {
+          clearInterval(timer);
+          return;
+        }
+        var f = (getCurrentFolder() || '').toLowerCase();
+        if (f === targetFolder && rcmail.env.records && rcmail.env.records.length > 0) {
+          clearInterval(timer);
+          rcmail.select_message(uid);
+        }
+      }, 100);
+    } else {
+      rcmail.select_message(uid);
+    }
+  }
+
   function init() {
     var widget = document.getElementById('ai-inbox-widget');
     if (!widget) return;
@@ -57,11 +88,7 @@
       var uid = parseInt(item.getAttribute('data-uid'), 10);
       var folder = item.getAttribute('data-folder') || 'INBOX';
       if (typeof rcmail === 'undefined' || isNaN(uid)) return;
-      if (typeof rcmail.select_message === 'function') {
-        rcmail.select_message(uid, { folder: folder });
-      } else {
-        rcmail.command('show-message', { uid: uid, folder: folder });
-      }
+      openEmail(uid, folder);
     });
   }
 
