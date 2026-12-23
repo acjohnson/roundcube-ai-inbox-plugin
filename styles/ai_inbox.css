@@ -1,7 +1,6 @@
 .ai-inbox-widget {
   padding: 8px 12px;
   font-size: 13px;
-  border-top: 1px solid var(--rc-border-color, #e0e0e0);
 }
 
 /* Resize handle: thin strip at the very top edge of the widget */
@@ -64,7 +63,7 @@
 }
 
 .ai-inbox-widget.collapsed .ai-inbox-body {
-  height: 0;
+  height: 0 !important;
   overflow: hidden;
 }
 

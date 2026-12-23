@@ -50,19 +50,18 @@
       });
     }
 
-    // Click-to-open-email
-    var items = widget.querySelectorAll('.ai-inbox-item[data-uid]');
-    items.forEach(function (item) {
-      item.addEventListener('click', function () {
-        var uid = item.getAttribute('data-uid');
-        var folder = item.getAttribute('data-folder') || 'INBOX';
-        if (typeof rcmail === 'undefined' || !uid) return;
-        if (typeof rcmail.select_message === 'function') {
-          rcmail.select_message(uid, { folder: folder });
-        } else {
-          rcmail.command('show-message', { uid: uid, folder: folder });
-        }
-      });
+    // Click-to-open-email (event delegation for robustness)
+    widget.addEventListener('click', function (e) {
+      var item = e.target.closest('.ai-inbox-item[data-uid]');
+      if (!item) return;
+      var uid = parseInt(item.getAttribute('data-uid'), 10);
+      var folder = item.getAttribute('data-folder') || 'INBOX';
+      if (typeof rcmail === 'undefined' || isNaN(uid)) return;
+      if (typeof rcmail.select_message === 'function') {
+        rcmail.select_message(uid, { folder: folder });
+      } else {
+        rcmail.command('show-message', { uid: uid, folder: folder });
+      }
     });
   }
 
