@@ -92,6 +92,17 @@ It also saves each user's current timezone as `ai_inbox_timezone` in their Round
 | `finished_at` | DATETIME | When the worker run finished, `NULL` while running |
 | `error` | TEXT | Error message if the run failed |
 
+### `ai_inbox_emails`
+
+Optional. Used to find an email that was moved after the worker processed it. The plugin looks through all folders, and only opens an email whose sent time, sender and subject all match.
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `user_id` | INT UNSIGNED | Whose mailbox it is. Per-user mode only. |
+| `uid`, `folder` | VARCHAR | Where the email was, as in `source_uid` and `source_folder` |
+| `subject`, `sender` | TEXT | Decoded `Subject` and `From` headers |
+| `date` | DATETIME | Time in the `Date` header as written, not converted to another timezone |
+
 ## Sidebar Output
 
 The widget appears below the folder list in the sidebar and shows:
@@ -99,7 +110,8 @@ The widget appears below the folder list in the sidebar and shows:
 - A header with the last run timestamp (e.g. "2h ago")
 - Items grouped into sections: **Overdue** (before today), **Today**, **Tomorrow**, **This Week** (the next 7 days), **Other**
 - Each item displays its title, optional description, due date, and source email subject
-- Clicking an item opens its source email
+- Clicking an item shows its source email in the preview pane, or as a full page if the pane is off. The message list stays as it is.
+- If the email isn't in the list you're viewing, the toolbar's Delete, Move, Mark and Forward are disabled. Open the email in a new window to use them.
 - **Done** and **Dismiss** resolve an item. **Undo** is available until the page is reloaded.
 
 ### Messages
@@ -108,6 +120,7 @@ The widget appears below the folder list in the sidebar and shows:
 |---------|---------|
 | No updates yet | The worker hasn't finished a run for this user |
 | Last update failed | The latest run ended with an error. See `ai_inbox_runs.error`. |
+| Could not find this email | It was deleted, or it was moved and can't be identified (see [`ai_inbox_emails`](#ai_inbox_emails)) |
 | Could not load action items | The database query failed, for example because a table or `user_id` is missing. See Roundcube's error log. |
 | Could not check the last update | Same, for the `ai_inbox_runs` table |
 

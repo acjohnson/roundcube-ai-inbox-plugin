@@ -21,6 +21,7 @@ class ai_inbox extends rcube_plugin
     {
         $this->load_config();
         $this->register_action('plugin.ai_inbox.update', [$this, 'update_item']);
+        $this->register_action('plugin.ai_inbox.locate', [$this, 'locate_item']);
         $this->add_hook('render_page', [$this, 'render_page']);
         $this->include_stylesheet('styles/ai_inbox.css');
         $this->include_script('scripts/ai_inbox.js');
@@ -84,6 +85,123 @@ class ai_inbox extends rcube_plugin
             $id
         );
         return $result && $db->affected_rows($result) > 0;
+    }
+
+    /**
+     * Ajax action: tell the script where an item's email is now.
+     */
+    public function locate_item()
+    {
+        $id = (int) rcube_utils::get_input_string('_id', rcube_utils::INPUT_POST);
+        $output = rcube::get_instance()->output;
+
+        if ($found = $this->locate($id)) {
+            $output->command('plugin.ai_inbox_located', ['id' => $id, 'uid' => $found[0], 'folder' => $found[1]]);
+        } else {
+            $output->show_message('Could not find this email. It may have been deleted.', 'error');
+        }
+        $output->send();
+    }
+
+    /**
+     * Moving an email gives it a new UID, so the stored one stops working.
+     * Then look for the same email in every folder.
+     *
+     * @return array|null [UID, folder]
+     */
+    private function locate($id)
+    {
+        if (!$this->widget_allowed()) {
+            return null;
+        }
+        $rcube = rcube::get_instance();
+        $db = $rcube->get_dbh();
+        $owner = $this->owner_condition($db);
+        $item = $db->fetch_assoc($db->query(
+            "SELECT source_uid, source_folder FROM ai_inbox_items WHERE id = ? AND $owner",
+            $id
+        ));
+        if (!$item || !(int) $item['source_uid']) {
+            return null;
+        }
+
+        $uid = (int) $item['source_uid'];
+        $stored_folder = $item['source_folder'] ?: 'INBOX';
+        $folder = $this->folder_id($stored_folder);
+        $storage = $rcube->get_storage();
+        // Skip the cache: it may still hold a message that has been moved
+        if ($storage->get_message_headers($uid, $folder, true)) {
+            return [$uid, $folder];
+        }
+
+        $email = $db->fetch_assoc($db->query(
+            "SELECT subject, sender, date FROM ai_inbox_emails WHERE uid = ? AND folder = ? AND $owner",
+            (string) $uid,
+            $stored_folder
+        ));
+        if (!$email || empty($email['date'])) {
+            return null;
+        }
+
+        $sender = $this->address($email['sender']);
+        // Like the stored date, SENTON uses the date as written in the email,
+        // whatever its timezone
+        $criteria = 'UNDELETED SENTON ' . date('j-M-Y', strtotime($email['date']));
+        if ($sender !== '' && !preg_match('/[^\x20-\x7E]/', $sender)) {
+            $criteria .= ' FROM ' . rcube_imap_generic::escape($sender, true);
+        }
+
+        foreach ($this->search_folders($storage) as $folder) {
+            foreach ($storage->search_once($folder, $criteria)->get() as $uid) {
+                $headers = $storage->get_message_headers($uid, $folder, true);
+                if ($headers
+                    && $this->sent_time($headers->date) === substr($email['date'], 0, 19)
+                    && $this->address($headers->from) === $sender
+                    && $this->squash($headers->get('subject')) === $this->squash($email['subject'])
+                ) {
+                    return [(int) $uid, $folder];
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * All folders, with Junk and Trash last so that a kept copy wins.
+     */
+    private function search_folders($storage)
+    {
+        $config = rcube::get_instance()->config;
+        $last = array_filter([$config->get('junk_mbox'), $config->get('trash_mbox')]);
+        $folders = $storage->list_folders();
+        return array_merge(array_diff($folders, $last), array_intersect($last, $folders));
+    }
+
+    /**
+     * Time as written in a Date header, without converting its timezone. This
+     * is how the worker stores it.
+     */
+    private function sent_time($header)
+    {
+        if (!preg_match('/(\d{1,2})\s+([a-z]{3})[a-z]*\s+(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?/i', (string) $header, $m)) {
+            return null;
+        }
+        $month = date('m', strtotime("1 $m[2] 2000"));
+        return sprintf('%04d-%s-%02d %02d:%02d:%02d', $m[3], $month, $m[1], $m[4], $m[5], $m[6] ?? 0);
+    }
+
+    private function address($from)
+    {
+        $list = rcube_mime::decode_address_list((string) $from, 1);
+        return strtolower($list ? reset($list)['mailto'] : '');
+    }
+
+    /**
+     * Header folding leaves different whitespace in the worker and Roundcube.
+     */
+    private function squash($text)
+    {
+        return preg_replace('/\s+/', '', (string) $text);
     }
 
     private function build_widget()
