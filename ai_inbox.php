@@ -14,8 +14,8 @@ class ai_inbox extends rcube_plugin
     // Only load on the mail task (the mailbox view).
     public $task = 'mail';
 
-    // Bump this on every change to verify the deployed version.
-    const VERSION = '2026-12-23a';
+    // Replaced with git short hash at Docker build time.
+    const VERSION = '__BUILD_HASH__';
 
     public function init()
     {
@@ -95,7 +95,7 @@ class ai_inbox extends rcube_plugin
             html::span(['class' => 'ai-inbox-title'], 'AI Inbox')
             . html::span(
                 ['class' => 'ai-inbox-header-right'],
-                html::span(['class' => 'ai-inbox-version', 'title' => 'Plugin version'], self::VERSION)
+                (self::VERSION !== '' ? html::span(['class' => 'ai-inbox-version', 'title' => 'Plugin version'], self::VERSION) : '')
                 . ($last_run && $last_run['finished_at']
                     ? html::span(['class' => 'ai-inbox-updated'], $this->relative_time($last_run['finished_at']))
                     : '')
