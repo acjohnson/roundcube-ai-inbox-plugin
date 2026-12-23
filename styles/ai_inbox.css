@@ -25,6 +25,12 @@
   gap: 6px;
 }
 
+.ai-inbox-version {
+  font-size: 10px;
+  color: var(--text-color-tertiary, #aaa);
+  font-family: monospace;
+}
+
 .ai-inbox-updated {
   font-size: 11px;
   color: var(--text-color-secondary, #888);
