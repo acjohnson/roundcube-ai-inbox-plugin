@@ -517,3 +517,33 @@ test('an update does not close the snooze choices while they are in use', (t) =>
   check(w).answer(page(row(8, 'New'), 'just now'));
   assert.equal(w.q('.ai-inbox-item').getAttribute('data-id'), '8');
 });
+
+test('an email to review is decided on, then the list reloads', (t) => {
+  const w = setup(t);
+  const list = (open, state) => `<div class="ai-inbox-header"></div><div class="ai-inbox-body">
+    <button class="ai-inbox-more" data-show="review" aria-expanded="${open}">Needs review</button>
+    ${open ? `<li class="ai-inbox-item${state ? ' resolved' : ''}" data-id="e3" data-uid="5"><button class="ai-inbox-item-title">Mail</button>
+      <span class="ai-inbox-item-note"></span><div class="ai-inbox-item-actions"><button class="ai-inbox-action" data-status="track">Track</button>
+      <button class="ai-inbox-action" data-status="active">Undo</button></div></li>` : ''}</div>`;
+  check(w).answer(list(false));
+  w.q('[data-show]').focus();
+  w.mouse(w.q('[data-show]'), 'click');
+  let request = w.requests.pop();
+  assert.equal(request.data._ai_inbox_review, 1);
+  w.reply('plugin.ai_inbox_refreshed', { request: request.data._ai_inbox, html: list(true) }, request);
+  assert.equal(w.doc.activeElement, w.q('[data-show]'));
+
+  w.mouse(w.q('[data-status="track"]'), 'click');
+  request = w.requests.pop();
+  assert.equal(request.data._id, 'e3');
+  w.q('[data-status="track"]').focus();
+  w.reply('plugin.ai_inbox_updated', { id: 'e3', status: 'track', note: 'Added' }, request);
+  assert.equal(w.q('.ai-inbox-item').getAttribute('data-state'), 'track');
+  assert.equal(w.doc.activeElement, w.q('.ai-inbox-item [data-status="active"]'));
+  request = w.requests.pop();
+  assert.equal(request.data._ai_inbox_keep, 'e3');
+  assert.equal(request.data._ai_inbox_review, 1);
+
+  w.mouse(w.q('[data-show]'), 'click'); // closes it again
+  assert.equal(w.requests.pop().data._ai_inbox_review, undefined);
+});

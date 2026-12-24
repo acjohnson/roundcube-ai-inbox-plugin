@@ -13,10 +13,13 @@ The plugin only displays the items. A separate worker finds them:
 
 ## Using the Widget
 
-- **Groups:** items are listed under **Overdue**, **Today**, **Tomorrow**, **This Week** (the next 7 days) and **Other**, going by your Roundcube timezone.
+- **Groups:** items are listed under **Overdue**, **Today**, **Tomorrow**, **This Week** (the next 7 days) and **Other**, going by your Roundcube timezone. High priority items come first in their group.
 - **Open the source email:** click an item to show its email in the preview pane, or as a full page if the pane is off. This also works for an email that was moved to another folder. The message list stays as it is, and the toolbar (Reply, Forward, Delete and so on) acts on the email shown.
 - **Resolve an item:** click **Done** or **Dismiss**. **Undo** is available until the page is reloaded.
 - **Snooze an item:** click **Snooze** and pick tomorrow, a week from now, or a date. The item is hidden until then. **Show snoozed** at the end of the list shows it early, with **Undo** to bring it back.
+- **Review unsure emails:** when the LLM can't decide about an email, it appears under **Needs review**. Click **Track** to add it to your items or **Skip** to leave it out. You can then apply the same choice to everything from that sender.
+- **Check what was skipped:** **Skipped emails** at the end lists the last 14 days, each with the LLM's reason. **Track** adds one to your items.
+- **Teach the LLM:** after **Dismiss**, click **Skip similar emails** if the item shouldn't have been there. The worker gives the LLM your decisions as examples.
 - **Resize or collapse:** drag the top edge to change the height, or click the header to collapse the widget. Your browser remembers both.
 - **Use the keyboard:** reach everything with Tab. Enter opens an email or collapses the widget, and the up and down arrows change the height when the top edge is focused.
 - **See new items:** the list updates whenever Roundcube checks for new mail, or when you click its Refresh button. How often it checks is set under Settings > Preferences > User Interface. The header shows when the worker last ran, such as "2h ago".
@@ -53,6 +56,16 @@ composer require acjohnson/ai_inbox:dev-master
 ### Updating
 
 Run `git pull` in `plugins/ai_inbox`, or `composer update acjohnson/ai_inbox` if you used Composer. Then hard-refresh Roundcube in your browser. If your version is from before items had a `user_id`, see [below](#upgrading-from-a-version-without-user_id) first.
+
+## Preferences
+
+Under **Settings > Preferences > AI Inbox**, each user can choose:
+
+- **Folders to watch:** if a filter moves emails out of the inbox, select the folder it moves them to. Emails in other folders are never checked.
+- **What to track:** which monitoring alerts and failed builds to track, and what to do when the LLM is unsure.
+- **Your rules:** senders or subjects to always or never track, and instructions for the LLM in your own words.
+
+Changes apply to emails the worker checks from then on. This section, Needs review and Skipped emails appear once the worker saves its [decisions](#ai_inbox_emails). With an older worker, the rest of the widget works as before.
 
 ## Configuration
 
@@ -100,12 +113,22 @@ If the widget doesn't appear at all, check these:
 
 ## Database Schema
 
-The worker creates and fills these tables, in the same database as Roundcube. The plugin uses the columns listed here, and only ever changes `status`.
+The worker creates and fills these tables, in the same database as Roundcube. The plugin uses the columns listed here. It changes `status` and `user_decision`, and adds an item when the user tracks an email.
 
-It also saves two values in each user's Roundcube preferences (`users.preferences`):
+It also saves three values in each user's Roundcube preferences (`users.preferences`):
 
 - `ai_inbox_timezone`: the user's current timezone, so that a worker can use it.
 - `ai_inbox_snoozed`: snoozed items and their dates. Their `status` stays `active`, so a worker can still update or complete them.
+- `ai_inbox_settings`: an array with what is set under [Preferences](#preferences). A missing key means the user hasn't chosen, so the worker's own default applies.
+
+| Key in `ai_inbox_settings` | Value |
+|-----|-------|
+| `folders` | List of folder names, in UTF-8 |
+| `alerts` | `all`, `warning`, `critical` or `none` |
+| `ci` | `main`, `all` or `none` |
+| `unsure` | `review`, `track` or `skip` |
+| `always`, `never` | Lists of rules. A rule is text to find in the sender or subject, ignoring case. In `a \| b`, `a` must be in the sender and `b` in the subject. `always` wins. |
+| `instructions` | Text for the LLM |
 
 ### `ai_inbox_items`
 
@@ -117,6 +140,7 @@ It also saves two values in each user's Roundcube preferences (`users.preference
 | `description` | TEXT | Optional longer description |
 | `due_date` | DATE | Optional. When set, it decides the group, using the user's Roundcube timezone. |
 | `due_bucket` | VARCHAR | Group for items without a `due_date`: `today`, `tomorrow`, `this_week` or `other`. Anything else is shown under Other. |
+| `priority` | VARCHAR | Optional column. `high` items come first in their group, and under Today if they have no date. |
 | `status` | VARCHAR | Only `active` items are shown. Done sets `completed`, Dismiss sets `cancelled`, and Undo sets `active`. |
 | `source_uid` | VARCHAR | IMAP UID of the source email. Items without one aren't clickable. |
 | `source_folder` | VARCHAR | Folder of the source email, in UTF-8. Defaults to `INBOX`. |
@@ -144,6 +168,17 @@ Optional. Used to find an email that was moved after the worker processed it. Th
 | `subject`, `sender` | TEXT | Decoded `Subject` and `From` headers |
 | `date` | DATETIME | Time in the `Date` header as written, not converted to another timezone |
 | `message_id` | VARCHAR or TEXT | Optional column. `Message-ID` header, including the angle brackets. |
+
+These columns are optional too, but only work together:
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `id` | INT (PK) | Unique identifier |
+| `processed_at` | DATETIME | When the worker checked the email |
+| `decision` | VARCHAR | `track`, `skip` or `review` |
+| `reason` | TEXT | Why, in a short sentence shown to the user |
+| `priority` | VARCHAR | `high`, `normal` or `low` |
+| `user_decision` | VARCHAR | Written by the plugin: `track`, `skip`, or `NULL` if the user hasn't decided. A worker should never change it. |
 
 ## Development
 

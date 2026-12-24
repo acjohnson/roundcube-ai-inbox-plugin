@@ -169,7 +169,9 @@
       data._ai_inbox = ++request;
       data._ai_inbox_keep = Object.keys(clicked).join(',');
       if (show.more) data._ai_inbox_all = 1;
-      if (show.snoozed) data._ai_inbox_snoozed = 1;
+      ['snoozed', 'review', 'skipped'].forEach(function (what) {
+        if (show[what]) data['_ai_inbox_' + what] = 1;
+      });
     }
     rcmail.addEventListener('requestrefresh', addParams);
     rcmail.addEventListener('requestcheck-recent', addParams);
@@ -178,6 +180,16 @@
     function dropAnswer() { request += 1; }
     rcmail.addEventListener('plugin.ai_inbox_updated', dropAnswer);
 
+    function reload() {
+      var data = {};
+      addParams(data);
+      rcmail.http_post('plugin.ai_inbox.refresh', data, rcmail.display_message('', 'loading'));
+    }
+    // Tracking an email adds an item, and undoing that removes it
+    rcmail.addEventListener('plugin.ai_inbox_updated', function (data) {
+      if (/^e/.test(data.id)) reload();
+    });
+
     widget.addEventListener('click', function (e) {
       var button = e.target.closest('.ai-inbox-action[data-status]');
       var more = e.target.closest('.ai-inbox-more');
@@ -185,10 +197,9 @@
         clicked[button.closest('.ai-inbox-item').getAttribute('data-id')] = true;
         dropAnswer();
       } else if (more) {
-        show[more.getAttribute('data-show')] = true;
-        var data = {};
-        addParams(data);
-        rcmail.http_post('plugin.ai_inbox.refresh', data, rcmail.display_message('', 'loading'));
+        // The lists of emails can be closed again
+        show[more.getAttribute('data-show')] = more.getAttribute('aria-expanded') !== 'true';
+        reload();
       }
     });
 
@@ -197,7 +208,9 @@
       var fresh = document.createElement('div');
       fresh.innerHTML = data.html;
       var focused = document.activeElement;
-      var item = widget.contains(focused) && focused.closest('.ai-inbox-item');
+      var inside = widget.contains(focused);
+      var item = inside && focused.closest('.ai-inbox-item');
+      var shown = inside && focused.getAttribute('data-show');
 
       ['.ai-inbox-header', '.ai-inbox-body'].forEach(function (part) {
         var element = widget.querySelector(part);
@@ -216,6 +229,9 @@
         var target = again && ((status && again.querySelector('[data-status="' + status + '"]')) ||
           again.querySelector('button.ai-inbox-item-title'));
         if (target) target.focus();
+      } else if (shown && !widget.contains(focused)) {
+        var opener = widget.querySelector('[data-show="' + shown + '"]');
+        if (opener) opener.focus();
       }
     });
   }
@@ -313,12 +329,15 @@
       var item = widget.querySelector('.ai-inbox-item[data-id="' + data.id + '"]');
       if (!item) return;
       var hadFocus = item.contains(document.activeElement);
-      if (!item.querySelector('.ai-inbox-item-snooze').hidden) toggleSnooze(item, false);
+      var snooze = item.querySelector('.ai-inbox-item-snooze'); // emails have none
+      if (snooze && !snooze.hidden) toggleSnooze(item, false);
+      if (data.status === 'active') item.removeAttribute('data-state');
+      else item.setAttribute('data-state', data.status);
       item.classList.toggle('resolved', data.status !== 'active');
       item.querySelector('.ai-inbox-item-note').textContent = data.note;
       if (hadFocus) {
         // The button just used is now hidden: keep keyboard users in place
-        item.querySelector(data.status === 'active' ? '[data-status="completed"]' : '[data-status="active"]').focus();
+        item.querySelector(data.status === 'active' ? '[data-status="completed"], [data-status="track"]' : '[data-status="active"]').focus();
       }
     });
 
