@@ -73,6 +73,9 @@ $labels['rulesalways'] = 'Always track';
 $labels['rulesnever'] = 'Never track';
 $labels['rulesinstructions'] = 'Instructions for the LLM';
 $labels['instructionshelp'] = 'In your own words, for example: I am on call for the database. Ignore staging. The LLM usually follows these, while the rules above always apply.';
+$labels['display'] = 'Display';
+$labels['hideskipped'] = 'Hide skipped emails';
+$labels['hideskippedhelp'] = 'Removes the Skipped emails list from the sidebar. Emails are still checked and skipped as before, and Needs review stays.';
 
 $messages = [];
 $messages['noupdates'] = 'No updates yet';

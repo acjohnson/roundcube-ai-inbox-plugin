@@ -65,6 +65,7 @@ Under **Settings > Preferences > AI Inbox**, each user can choose:
 - **Folders to watch:** if a filter moves emails out of the inbox, select the folder it moves them to. Keep the inbox selected too, because only selected folders are checked. The worker starts a newly added folder with recent emails only (the last 7 days by default).
 - **What to track:** which monitoring alerts and failed builds to track, and what to do when the LLM is unsure.
 - **Your rules:** senders or subjects to always or never track, and instructions for the LLM in your own words.
+- **Display:** hide the Skipped emails list once you trust the results. Nothing else changes, and you can show it again at any time.
 
 Rules always apply, while the LLM usually follows instructions. For example:
 
@@ -74,7 +75,7 @@ Rules always apply, while the LLM usually follows instructions. For example:
 | Never track | `github.com \| dependabot` | Skips emails with `github.com` in the sender and `dependabot` in the subject |
 | Instructions for the LLM | `Skip stock price alerts unless an order failed.` | Guides the LLM on emails that no rule matches |
 
-Changes apply to emails the worker checks from then on. This section, Needs review and Skipped emails appear once the worker saves its [decisions](#ai_inbox_emails). With an older worker, the rest of the widget works as before.
+Changes to what is tracked apply to emails the worker checks from then on. This section, Needs review and Skipped emails appear once the worker saves its [decisions](#ai_inbox_emails). With an older worker, the rest of the widget works as before.
 
 ## Configuration
 
@@ -117,7 +118,7 @@ Messages the widget can show:
 
 If an email you expected isn't in the list:
 
-1. Look under **Needs review** and **Skipped emails**. The reason is shown next to each email.
+1. Look under **Needs review** and **Skipped emails**. The reason is shown next to each email. If Skipped emails is hidden, show it again under [Preferences](#preferences).
 2. Check that its folder is selected under [Preferences](#preferences). If a filter moves the email, that is the folder it ends up in.
 3. Give the worker time. It runs every 15 minutes by default and checks a limited number of emails per run, so a newly added folder can take a few runs.
 4. Check the worker's log, which has the decision and reason for every email.
@@ -131,11 +132,12 @@ If the widget doesn't appear at all, check these:
 
 The worker creates and fills these tables, in the same database as Roundcube. The plugin uses the columns listed here. It changes `status` and `user_decision`, and adds an item when the user tracks an email.
 
-It also saves four values in each user's Roundcube preferences (`users.preferences`):
+It also saves five values in each user's Roundcube preferences (`users.preferences`):
 
 - `ai_inbox_timezone`: the user's current timezone, so that a worker can use it.
 - `ai_inbox_snoozed`: snoozed items and their dates. Their `status` stays `active`, so a worker can still update or complete them.
 - `ai_inbox_cleared`: the highest `id` in `ai_inbox_emails` that the user has cleared from Skipped emails. A worker can ignore it, but new rows must get higher IDs.
+- `ai_inbox_hide_skipped`: whether the user hides the Skipped emails list. Of no use to a worker.
 - `ai_inbox_settings`: an array with what is set under [Preferences](#preferences). A missing key means the user hasn't chosen, so the worker's own default applies.
 
 | Key in `ai_inbox_settings` | Value |
