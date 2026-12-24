@@ -254,7 +254,7 @@ html.dark-mode .ai-inbox-item-snooze input {
 }
 
 /* Lists of emails, opened and closed by the button above them */
-.ai-inbox-emails .ai-inbox-more::before {
+.ai-inbox-emails .ai-inbox-more[aria-expanded]::before {
   content: '▸ ';
   display: inline-block;
   width: 1em;
@@ -266,6 +266,9 @@ html.dark-mode .ai-inbox-item-snooze input {
 
 .ai-inbox-widget .ai-inbox-body .ai-inbox-emails .ai-inbox-more {
   margin-bottom: 0;
+}
+
+.ai-inbox-widget .ai-inbox-body .ai-inbox-emails .ai-inbox-more[aria-expanded] {
   font-weight: 600;
   text-decoration: none;
 }

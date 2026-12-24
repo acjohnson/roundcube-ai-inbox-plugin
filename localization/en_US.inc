@@ -32,6 +32,8 @@ $labels['highpriority'] = 'High priority';
 // Emails the LLM was unsure about, and those it skipped
 $labels['showreview'] = 'Needs review ($n)';
 $labels['showskipped'] = 'Skipped emails ($n)';
+$labels['clearlist'] = 'Clear list';
+$labels['notecleared'] = 'Skipped emails cleared';
 $labels['track'] = 'Track';
 $labels['skip'] = 'Skip';
 $labels['skipsimilar'] = 'Skip similar emails';
@@ -79,4 +81,5 @@ $messages['itemsfailed'] = 'Could not load action items';
 $messages['runsfailed'] = 'Could not check the last update';
 $messages['lastrunfailed'] = 'Last update failed. Items may be out of date.';
 $messages['updatefailed'] = 'Could not update the action item';
+$messages['clearfailed'] = 'Could not clear the list';
 $messages['emailnotfound'] = 'Could not find this email. It may have been deleted.';
