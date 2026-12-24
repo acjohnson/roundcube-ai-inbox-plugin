@@ -731,6 +731,32 @@ class AiInboxTest extends TestCase
         $this->assertStringContainsString("a\n&lt;/textarea&gt;</textarea>", $html);
     }
 
+    public function test_skipped_emails_can_be_hidden_and_shown_again()
+    {
+        $this->addTriage();
+        $this->triaged(1);
+        $this->triaged(2, ['decision' => 'skip']);
+        $this->mail(['INBOX' => []]);
+        $save = function ($post) {
+            $_POST = $post;
+            $prefs = $this->plugin()->preferences_save(['section' => 'ai_inbox', 'prefs' => []])['prefs'];
+            $_POST = [];
+            rcube::get_instance()->user->save_prefs($prefs, true);
+            $this->login(self::ALICE, 'alice@example.com'); // read the saved preferences
+            $this->assertArrayNotHasKey('hide_skipped', $this->settings());
+            $form = $this->plugin()->preferences_form(['section' => 'ai_inbox', 'current' => 'ai_inbox', 'blocks' => []]);
+            return strpos($form['blocks']['display']['options']['hideskipped']['content'], 'checked') !== false;
+        };
+        $this->assertTrue($save(['_ai_inbox_hide_skipped' => '1']));
+        foreach ([$this->render(), $this->refresh(['_ai_inbox_skipped' => '1', '_ai_inbox_keep' => 'skipped,e2'])] as $html) {
+            $this->assertStringNotContainsString('Skipped emails', $html);
+            $this->assertStringNotContainsString('Mail 2', $html);
+            $this->assertStringContainsString('>Needs review (1)</button>', $html);
+        }
+        $this->assertFalse($save([]));
+        $this->assertStringContainsString('>Skipped emails (1)</button>', $this->render());
+    }
+
     // --- Languages
 
     public function test_texts_can_be_translated_and_are_escaped()

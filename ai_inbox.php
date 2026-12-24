@@ -222,6 +222,11 @@ class ai_inbox extends rcube_plugin
         $rcube->output->send();
     }
 
+    private function skipped_hidden()
+    {
+        return !empty(rcube::get_instance()->user->get_prefs()['ai_inbox_hide_skipped']);
+    }
+
     /** @return int ID of the last skipped email that the user has cleared from the list */
     private function cleared()
     {
@@ -533,6 +538,16 @@ class ai_inbox extends rcube_plugin
         }
         $options['instructionshelp'] = ['content' => $this->help('instructionshelp')];
         $args['blocks']['rules'] = ['name' => $this->label('yourrules'), 'options' => $options];
+
+        $id = 'ai-inbox-hide-skipped';
+        $checkbox = new html_checkbox(['name' => '_ai_inbox_hide_skipped', 'id' => $id, 'value' => 1]);
+        $args['blocks']['display'] = ['name' => $this->label('display'), 'options' => [
+            'hideskipped' => [
+                'title' => html::label($id, $this->label('hideskipped')),
+                'content' => $checkbox->show($this->skipped_hidden() ? 1 : null),
+            ],
+            'help' => ['content' => $this->help('hideskippedhelp')],
+        ]];
         return $args;
     }
 
@@ -559,6 +574,8 @@ class ai_inbox extends rcube_plugin
         $settings['instructions'] = mb_substr($text, 0, 2000);
 
         $args['prefs']['ai_inbox_settings'] = $settings;
+        // Not one of the settings above, as it is no business of the worker's
+        $args['prefs']['ai_inbox_hide_skipped'] = (bool) rcube_utils::get_input_string('_ai_inbox_hide_skipped', rcube_utils::INPUT_POST);
         return $args;
     }
 
@@ -845,6 +862,10 @@ class ai_inbox extends rcube_plugin
         }
         $emails = [];
         foreach (['review', 'skipped'] as $group) {
+            if ($group === 'skipped' && $this->skipped_hidden()) {
+                $emails[$group] = '';
+                continue;
+            }
             $open = !empty($show[$group]);
             $cleared = $group === 'skipped' && $keep['cleared'] && isset($_SESSION['ai_inbox_cleared']);
             $found = $this->get_emails($group, $keep['email'], $open, !empty($show[$group . 'all']));
