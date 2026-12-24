@@ -458,6 +458,214 @@ class AiInboxTest extends TestCase
         $this->assertArrayNotHasKey('ai_inbox_snoozed', rcube::get_instance()->user->get_prefs());
     }
 
+    // --- Emails to review, skipped emails and preferences
+
+    /** What an up-to-date worker's tables have */
+    private function addTriage()
+    {
+        foreach (['decision TEXT', 'reason TEXT', 'priority TEXT', 'user_decision TEXT', 'processed_at TEXT'] as $column) {
+            $this->exec("ALTER TABLE ai_inbox_emails ADD COLUMN $column");
+        }
+        $this->exec('ALTER TABLE ai_inbox_items ADD COLUMN priority TEXT');
+    }
+
+    private function triaged($id, array $row = [])
+    {
+        $this->insert('ai_inbox_emails', $row + ['id' => $id, 'user_id' => self::ALICE, 'uid' => (string) (100 + $id), 'folder' => 'Alerts',
+            'subject' => "Mail $id", 'sender' => "Grafana <Alerts@example.com>", 'decision' => 'review', 'reason' => 'Not sure',
+            'processed_at' => gmdate('Y-m-d H:i:s')]);
+    }
+
+    private function decideOn($id, $status)
+    {
+        $sent = $this->update($id, $status);
+        $this->login(self::ALICE, 'alice@example.com'); // read the saved preferences
+        return $sent[0][0] === 'error' ? 'error' : $sent[0][1];
+    }
+
+    private function decision($id)
+    {
+        return $this->db->fetch_assoc($this->db->query('SELECT user_decision FROM ai_inbox_emails WHERE id = ?', $id))['user_decision'];
+    }
+
+    private function settings()
+    {
+        return rcube::get_instance()->user->get_prefs()['ai_inbox_settings'] ?? null;
+    }
+
+    public function test_emails_are_counted_and_listed_on_request()
+    {
+        $this->addTriage();
+        $this->triaged(1, ['reason' => '<b>Unsure</b>']);
+        $this->triaged(2, ['decision' => 'skip']);
+        $this->triaged(3, ['decision' => 'skip', 'processed_at' => '2020-01-01 00:00:00']);
+        $this->triaged(4, ['decision' => 'track']);
+        $this->triaged(5, ['user_id' => self::BOB]);
+        $this->triaged(6, ['decision' => null]);
+        $this->triaged(7, ['user_decision' => 'skip']);
+
+        $html = $this->render();
+        $this->assertStringContainsString('>Needs review (1)</button>', $html);
+        $this->assertStringContainsString('>Skipped emails (2)</button>', $html);
+        $this->assertStringNotContainsString('Mail', $html);
+
+        $html = $this->refresh(['_ai_inbox_review' => '1']);
+        $this->assertSame(1, substr_count($html, '<li'));
+        $this->assertMatchesRegularExpression('/data-id="e1".*Mail 1.*&lt;b&gt;Unsure&lt;\/b&gt;/s', $html);
+        $html = $this->refresh(['_ai_inbox_skipped' => '1']);
+        $this->assertMatchesRegularExpression('/data-id="e7".*data-id="e2"/s', $html);
+        $this->assertSame(2, substr_count($html, '<li'));
+
+        $this->exec("UPDATE ai_inbox_emails SET priority = 'high' WHERE id = 2");
+        $html = $this->refresh(['_ai_inbox_skipped' => '1']);
+        $this->assertMatchesRegularExpression('/data-id="e2".*>High priority<.*data-id="e7"/s', $html);
+    }
+
+    public function test_tracking_an_email_adds_an_item_and_undo_removes_it()
+    {
+        $this->addTriage();
+        $this->triaged(1, ['priority' => 'high']);
+        $this->assertSame(['id' => 'e1', 'status' => 'track', 'note' => 'Added to your items'], $this->decideOn('e1', 'track'));
+        $this->assertSame('track', $this->decision(1));
+        $item = $this->db->fetch_assoc($this->db->query('SELECT * FROM ai_inbox_items'));
+        $this->assertSame(
+            ['1', 'Mail 1', 'active', '101', 'Alerts', 'high'],
+            [(string) $item['user_id'], $item['title'], $item['status'], $item['source_uid'], $item['source_folder'], $item['priority']]
+        );
+
+        $html = $this->refresh(['_ai_inbox_review' => '1', '_ai_inbox_keep' => 'e1']);
+        $this->assertStringContainsString('>Needs review (0)</button>', $html);
+        $this->assertStringContainsString('resolved" data-id="e1" data-uid="101" data-state="track"', $html);
+
+        $this->decideOn('e1', 'active');
+        $this->assertNull($this->decision(1));
+        $this->assertSame('cancelled', $this->status($item['id']));
+        // Tracking again reuses the item
+        $this->decideOn('e1', 'track');
+        $this->assertSame('active', $this->status($item['id']));
+    }
+
+    public function test_a_sender_rule_follows_a_decision_and_undo_restores_the_old_one()
+    {
+        $this->addTriage();
+        $this->triaged(1);
+        rcube::get_instance()->user->save_prefs(['ai_inbox_settings' => ['ci' => 'none', 'never' => ['x', 'alerts@example.com']]], true);
+        $this->assertSame('error', $this->decideOn('e1', 'always'));
+
+        $this->decideOn('e1', 'track');
+        $this->assertSame('Always tracking alerts@example.com', $this->decideOn('e1', 'always')['note']);
+        $this->assertSame(['ci' => 'none', 'never' => ['x'], 'always' => ['alerts@example.com']], $this->settings());
+        $this->assertStringContainsString('data-state="always"', $this->refresh(['_ai_inbox_review' => '1', '_ai_inbox_keep' => 'e1']));
+        $this->assertSame('error', $this->decideOn('e1', 'never'));
+
+        $this->decideOn('e1', 'active');
+        $this->assertSame(['ci' => 'none', 'never' => ['x', 'alerts@example.com'], 'always' => []], $this->settings());
+    }
+
+    public function test_dismissing_can_teach_and_undo_unteaches()
+    {
+        $this->addTriage();
+        $this->triaged(1, ['decision' => 'track']);
+        $this->item(['id' => 7, 'source_uid' => '101', 'source_folder' => 'Alerts']);
+        $this->decideOn('7', 'cancelled');
+        $this->assertNull($this->decision(1));
+        $this->assertSame(7, $this->decideOn('7', 'unlike')['id']);
+        $this->assertSame('skip', $this->decision(1));
+        $this->assertSame('cancelled', $this->status(7));
+        $this->assertStringContainsString('data-state="unlike"', $this->refresh(['_ai_inbox_keep' => '7']));
+        $this->decideOn('7', 'active');
+        $this->assertNull($this->decision(1));
+        $this->assertSame('active', $this->status(7));
+    }
+
+    public function test_another_users_email_cannot_be_decided_on()
+    {
+        $this->addTriage();
+        $this->triaged(1, ['user_id' => self::BOB]);
+        foreach (['track', 'skip', 'active', 'always', 'completed'] as $status) {
+            $this->assertSame('error', $this->decideOn('e1', $status));
+        }
+        $this->assertNull($this->decision(1));
+        $this->assertStringNotContainsString('<li', $this->refresh(['_ai_inbox_keep' => 'e1', '_ai_inbox_review' => '1']));
+        $this->assertSame('error', $this->locate('e1'));
+    }
+
+    public function test_a_listed_email_can_be_located()
+    {
+        $this->addTriage();
+        $this->triaged(1);
+        $this->mail(['Alerts' => [101 => $this->email()]]);
+        $this->assertSame([101, 'Alerts'], $this->locate('e1'));
+    }
+
+    public function test_high_priority_items_come_first_in_their_group()
+    {
+        $this->addTriage();
+        $this->item(['title' => 'Later', 'due_date' => $this->dueIn(5), 'priority' => 'high']);
+        $this->item(['title' => 'Sooner', 'due_date' => $this->dueIn(3), 'priority' => 'normal']);
+        $this->item(['title' => 'Undated', 'due_bucket' => 'other', 'priority' => 'high']);
+        $this->item(['title' => 'Dull', 'due_bucket' => 'today', 'priority' => null]);
+        $html = $this->render();
+        $this->assertMatchesRegularExpression('/>Today<.*Undated.*Dull.*>This Week<.*Later.*Sooner/s', $html);
+        $this->assertSame(2, substr_count($html, '>High priority<'));
+    }
+
+    public function test_an_older_worker_has_neither_emails_nor_preferences()
+    {
+        $this->processedEmail();
+        $html = $this->refresh(['_ai_inbox_review' => '1', '_ai_inbox_skipped' => '1']);
+        $this->assertStringNotContainsString('data-show', $html);
+        $this->assertStringNotContainsString('unlike', $html);
+        $this->assertSame([], $this->plugin()->preferences_section(['list' => []])['list']);
+        $this->assertSame('error', $this->decideOn('7', 'unlike'));
+        $this->assertSame('active', $this->status(7));
+    }
+
+    private function savePreferences(array $post)
+    {
+        $_POST = $post;
+        $args = $this->plugin()->preferences_save(['section' => 'ai_inbox', 'prefs' => []]);
+        $_POST = [];
+        return $args['prefs']['ai_inbox_settings'] ?? null;
+    }
+
+    public function test_preferences_are_checked_and_saved()
+    {
+        $this->addTriage();
+        rcube::get_instance()->config->set('trash_mbox', 'Trash');
+        $this->mail(['INBOX' => [], 'B&APw-ro' => [], 'Trash' => []]);
+        $this->assertSame(
+            ['folders' => ['INBOX', 'Büro'], 'alerts' => 'critical', 'ci' => 'main', 'unsure' => 'review',
+                'always' => ['Zoë <z@x.y>', 'a | b'], 'never' => [], 'instructions' => 'Ignore <staging>'],
+            $this->savePreferences(['_ai_inbox_folders' => ['Büro', 'INBOX', 'Trash', 'Nope'], '_ai_inbox_alerts' => 'critical', '_ai_inbox_ci' => 'x',
+                '_ai_inbox_always' => " Zoë <z@x.y> \r\n\r\na | b\na | b", '_ai_inbox_instructions' => ' Ignore <staging> '])
+        );
+        $this->assertSame(['INBOX'], $this->savePreferences([])['folders']);
+        $this->login(self::BOB, 'bob@example.com');
+        $this->configure('alice@example.com');
+        $this->assertNull($this->savePreferences([]));
+    }
+
+    public function test_the_preferences_form_shows_what_is_set()
+    {
+        $this->addTriage();
+        $this->triaged(1);
+        $this->mail(['INBOX' => [], 'Alerts' => []]);
+        $form = function () {
+            $blocks = $this->plugin()->preferences_form(['section' => 'ai_inbox', 'current' => 'ai_inbox', 'blocks' => []])['blocks'];
+            return implode('', array_map(function ($block) { return implode('', array_column($block['options'], 'content')); }, $blocks));
+        };
+        // Folders default to those the worker has read
+        $this->assertMatchesRegularExpression('/value="Alerts"[^>]*checked/', $form());
+        $this->assertDoesNotMatchRegularExpression('/value="INBOX"[^>]*checked/', $form());
+
+        rcube::get_instance()->user->save_prefs(['ai_inbox_settings' => ['folders' => ['INBOX'], 'ci' => 'none', 'never' => ['a', '</textarea>']]], true);
+        $html = $form();
+        $this->assertMatchesRegularExpression('/value="INBOX"[^>]*checked/', $html);
+        $this->assertMatchesRegularExpression('/value="none"[^>]*selected[^>]*>None/', $html);
+        $this->assertStringContainsString("a\n&lt;/textarea&gt;</textarea>", $html);
+    }
+
     // --- Languages
 
     public function test_texts_can_be_translated_and_are_escaped()
@@ -481,7 +689,7 @@ class AiInboxTest extends TestCase
         $this->assertDoesNotMatchRegularExpression('/\[[a-z_]+\]/', $this->render());
         preg_match_all('/(?:gettext|label|button)\\(\'([a-z_]+)\'[,)]/', file_get_contents(dirname(__DIR__, 2) . '/ai_inbox.php'), $m);
         $this->assertGreaterThan(10, count($m[1]));
-        $this->assertSame([], array_diff($m[1], array_keys($labels + $messages)));
+        $this->assertSame([], array_diff($m[1], array_keys($labels + $messages), ['nosubject']));
     }
 
     // --- Refresh
@@ -560,6 +768,7 @@ class AiInboxTest extends TestCase
             private $options = [];
             public function set_options($options) { $this->options = $options; }
             public function __construct($folders) { $this->folders = $folders; }
+            public function folder_attributes($folder) { return []; }
             public function list_folders() { return array_keys($this->folders); }
             public function get_message_headers($uid, $folder, $force)
             {

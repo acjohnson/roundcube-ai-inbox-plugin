@@ -253,10 +253,66 @@ html.dark-mode .ai-inbox-item-snooze input {
   font-size: 12px;
 }
 
+/* Lists of emails, opened and closed by the button above them */
+.ai-inbox-emails .ai-inbox-more::before {
+  content: '▸ ';
+  display: inline-block;
+  width: 1em;
+}
+
+.ai-inbox-emails .ai-inbox-more[aria-expanded="true"]::before {
+  content: '▾ ';
+}
+
+.ai-inbox-widget .ai-inbox-body .ai-inbox-emails .ai-inbox-more {
+  margin-bottom: 0;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.ai-inbox-item-desc,
+.ai-inbox-item-source {
+  overflow-wrap: anywhere;
+}
+
+.ai-inbox-high {
+  display: block;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: #c0392b;
+}
+
+html.dark-mode .ai-inbox-high {
+  color: #ff8a80;
+}
+
 /* Undo replaces Done and Dismiss once an item is resolved */
 .ai-inbox-item:not(.resolved) .ai-inbox-item-actions [data-status="active"],
 .ai-inbox-item.resolved .ai-inbox-item-actions :not([data-status="active"]) {
   display: none;
+}
+
+/* What can follow a decision is offered only after it */
+.ai-inbox-item:not(.resolved) .ai-inbox-item-actions [data-status="always"],
+.ai-inbox-item:not(.resolved) .ai-inbox-item-actions [data-status="never"],
+.ai-inbox-item:not(.resolved) .ai-inbox-item-actions [data-status="unlike"] {
+  display: none;
+}
+
+.ai-inbox-item[data-state="track"] .ai-inbox-item-actions [data-status="always"],
+.ai-inbox-item[data-state="skip"] .ai-inbox-item-actions [data-status="never"],
+.ai-inbox-item[data-state="cancelled"] .ai-inbox-item-actions [data-status="unlike"] {
+  display: inline-block;
+}
+
+.ai-inbox-item-actions {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.ai-inbox-emails .ai-inbox-item.resolved .ai-inbox-item-title {
+  text-decoration: none;
 }
 
 .ai-inbox-item.resolved .ai-inbox-item-title {
