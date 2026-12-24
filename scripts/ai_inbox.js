@@ -172,7 +172,7 @@
         return Date.now() - clicked[id] < KEEP_TIME;
       }).join(',');
       if (show.more) data._ai_inbox_all = 1;
-      ['snoozed', 'review', 'skipped'].forEach(function (what) {
+      ['snoozed', 'review', 'reviewall', 'skipped', 'skippedall'].forEach(function (what) {
         if (show[what]) data['_ai_inbox_' + what] = 1;
       });
     }
@@ -188,9 +188,14 @@
       addParams(data);
       rcmail.http_post('plugin.ai_inbox.refresh', data, rcmail.display_message('', 'loading'));
     }
-    // Tracking an email adds an item, and undoing that removes it
+    // Tracking an email adds an item, and undoing that removes it. Clearing the
+    // skipped emails also closes their list, and undoing that opens it.
     rcmail.addEventListener('plugin.ai_inbox_updated', function (data) {
-      if (/^e/.test(data.id)) reload();
+      if (data.id === 'skipped') {
+        show.skipped = data.status === 'active';
+        show.skippedall = false;
+      }
+      if (/^(e|skipped$)/.test(data.id)) reload();
     });
 
     widget.addEventListener('click', function (e) {
@@ -341,7 +346,7 @@
       item.querySelector('.ai-inbox-item-note').textContent = data.note;
       if (hadFocus) {
         // The button just used is now hidden: keep keyboard users in place
-        item.querySelector(data.status === 'active' ? '[data-status="completed"], [data-status="track"]' : '[data-status="active"]').focus();
+        item.querySelector(data.status === 'active' ? '[data-status="completed"], [data-status="track"], [data-status="cleared"]' : '[data-status="active"]').focus();
       }
     });
 
@@ -364,6 +369,7 @@
       }
       if (button) {
         var data = { _id: item.getAttribute('data-id'), _status: button.getAttribute('data-status') };
+        if (data._status === 'cleared') data._until = button.getAttribute('data-until');
         if (data._status === 'snoozed') {
           var input = item.querySelector('input');
           data._until = button.getAttribute('data-until') || input.value;

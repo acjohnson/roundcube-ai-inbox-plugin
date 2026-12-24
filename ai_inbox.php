@@ -17,7 +17,7 @@ class ai_inbox extends rcube_plugin
     // Replaced with git short hash at Docker build time. Not shown otherwise.
     const VERSION = '__BUILD_HASH__';
 
-    // Items shown until the user asks for the rest
+    // Items or emails shown until the user asks for the rest
     const LIMIT = 50;
 
     // Days for which skipped emails are listed
@@ -112,15 +112,19 @@ class ai_inbox extends rcube_plugin
     {
         $request = (int) rcube_utils::get_input_string('_ai_inbox', rcube_utils::INPUT_POST);
         if ($request && $this->widget_allowed()) {
-            $keep = ['item' => [], 'email' => []];
+            $keep = ['item' => [], 'email' => [], 'cleared' => false];
             foreach (explode(',', rcube_utils::get_input_string('_ai_inbox_keep', rcube_utils::INPUT_POST)) as $id) {
+                if ($id === 'skipped') {
+                    $keep['cleared'] = true;
+                    continue;
+                }
                 list($type, $id) = $this->parse_id($id);
                 if ($id) {
                     $keep[$type][] = $id;
                 }
             }
             $show = [];
-            foreach (['all', 'snoozed', 'review', 'skipped'] as $what) {
+            foreach (['all', 'snoozed', 'review', 'reviewall', 'skipped', 'skippedall'] as $what) {
                 $show[$what] = (bool) rcube_utils::get_input_string("_ai_inbox_$what", rcube_utils::INPUT_POST);
             }
             rcube::get_instance()->output->command('plugin.ai_inbox_refreshed', [
@@ -144,13 +148,19 @@ class ai_inbox extends rcube_plugin
     /**
      * Ajax action: mark an item done, dismiss it, snooze it, or undo any of
      * these. For an email: track or skip it, and also its sender, or undo that.
+     * For "skipped": clear the list of skipped emails, or undo that.
      *
      * Reads POST data only, because Roundcube checks the CSRF token on POST.
      */
     public function update_item()
     {
-        list($type, $id) = $this->parse_id(rcube_utils::get_input_string('_id', rcube_utils::INPUT_POST));
+        $id = rcube_utils::get_input_string('_id', rcube_utils::INPUT_POST);
         $status = rcube_utils::get_input_string('_status', rcube_utils::INPUT_POST);
+        if ($id === 'skipped') {
+            $this->clear_skipped($status);
+            return;
+        }
+        list($type, $id) = $this->parse_id($id);
         if ($type === 'email' || $status === 'unlike') {
             $this->update_email($type, $id, $status);
             return;
@@ -173,6 +183,49 @@ class ai_inbox extends rcube_plugin
             $output->show_message($this->gettext('updatefailed'), 'error');
         }
         $output->send();
+    }
+
+    /**
+     * Hide the skipped emails there are so far, or undo that. Only the list
+     * changes: the worker needs the rows to know what it has checked.
+     */
+    private function clear_skipped($status)
+    {
+        $rcube = rcube::get_instance();
+        $previous = $_SESSION['ai_inbox_cleared'] ?? null; // for Undo
+        $saved = false;
+        if ($this->widget_allowed()) {
+            if ($status === 'cleared') {
+                // Up to the last one the user could know of, not what came in since
+                $last = (int) rcube_utils::get_input_string('_until', rcube_utils::INPUT_POST);
+                $cleared = $this->cleared();
+                $saved = $last > $cleared && $rcube->user->save_prefs(['ai_inbox_cleared' => $last], true);
+                if ($saved) {
+                    $_SESSION['ai_inbox_cleared'] = $cleared;
+                }
+            } elseif ($status === 'active' && $previous !== null) {
+                $saved = $rcube->user->save_prefs(['ai_inbox_cleared' => $previous ?: null], true);
+                if ($saved) {
+                    unset($_SESSION['ai_inbox_cleared']);
+                }
+            }
+        }
+        if ($saved) {
+            $rcube->output->command('plugin.ai_inbox_updated', [
+                'id' => 'skipped',
+                'status' => $status,
+                'note' => $status === 'cleared' ? $this->gettext('notecleared') : '',
+            ]);
+        } else {
+            $rcube->output->show_message($this->gettext('clearfailed'), 'error');
+        }
+        $rcube->output->send();
+    }
+
+    /** @return int ID of the last skipped email that the user has cleared from the list */
+    private function cleared()
+    {
+        return (int) (rcube::get_instance()->user->get_prefs()['ai_inbox_cleared'] ?? 0);
     }
 
     /**
@@ -329,22 +382,27 @@ class ai_inbox extends rcube_plugin
      *
      * @param string $group 'review' or 'skipped'
      * @param int[]  $keep  IDs of emails to include even if decided on since
+     * @param bool   $show  Whether to get the emails, not just their number
+     * @param bool   $all   Whether to get all of them
      *
-     * @return array ['count' => undecided ones, 'emails' => high priority first, then newest first]
+     * @return array ['count' => undecided ones, 'last' => highest ID, 'more' => how many
+     *               are left out, 'emails' => high priority first, then newest first]
      */
-    private function get_emails($group, $keep, $show)
+    private function get_emails($group, $keep, $show, $all)
     {
         if (!$this->has_triage()) {
-            return ['count' => 0, 'emails' => []];
+            return ['count' => 0, 'last' => 0, 'more' => 0, 'emails' => []];
         }
         $db = rcube::get_instance()->get_dbh();
         $where = $group === 'review'
             ? "decision = 'review' AND user_decision IS NULL"
-            : "COALESCE(user_decision, decision) = 'skip' AND processed_at > " . $db->now(-86400 * self::SKIPPED_DAYS);
+            : "COALESCE(user_decision, decision) = 'skip' AND processed_at > " . $db->now(-86400 * self::SKIPPED_DAYS)
+                . ' AND id > ' . $this->cleared();
         $owner = $this->owner_condition($db);
         $kept = $keep ? implode(', ', $keep) : '0';
-        $count = $db->fetch_assoc($db->query("SELECT COUNT(*) AS n FROM ai_inbox_emails WHERE $where AND id NOT IN ($kept) AND $owner"));
+        $count = $db->fetch_assoc($db->query("SELECT COUNT(*) AS n, MAX(id) AS last FROM ai_inbox_emails WHERE $where AND id NOT IN ($kept) AND $owner"));
         $emails = [];
+        $more = (int) ($count['n'] ?? 0);
         if ($show) {
             // An email decided on stays in the group it was in
             $was = $group === 'review' ? "decision = 'review'" : "decision = 'skip'";
@@ -352,14 +410,16 @@ class ai_inbox extends rcube_plugin
                 "SELECT * FROM ai_inbox_emails WHERE (($where AND id NOT IN ($kept)) OR ($was AND id IN ($kept))) AND $owner
                  ORDER BY CASE WHEN priority = 'high' THEN 0 ELSE 1 END, id DESC",
                 0,
-                self::LIMIT
+                $all ? 0 : self::LIMIT
             );
             while ($result && ($email = $db->fetch_assoc($result))) {
-                $email['state'] = in_array((int) $email['id'], $keep, true) ? $this->email_state($email) : null;
+                $kept = in_array((int) $email['id'], $keep, true);
+                $more -= $kept ? 0 : 1;
+                $email['state'] = $kept ? $this->email_state($email) : null;
                 $emails[] = $email;
             }
         }
-        return ['count' => (int) ($count['n'] ?? 0), 'emails' => $emails];
+        return ['count' => (int) ($count['n'] ?? 0), 'last' => (int) ($count['last'] ?? 0), 'more' => $more, 'emails' => $emails];
     }
 
     /** What the user last chose for an email, or null */
@@ -762,12 +822,14 @@ class ai_inbox extends rcube_plugin
     }
 
     /**
-     * @param array $keep IDs of what to include even if resolved or snoozed: 'item' and 'email' => int[]
-     * @param array $show What to show beyond the usual: 'all', 'snoozed', 'review' and 'skipped' => bool
+     * @param array $keep IDs of what to include even if resolved or snoozed: 'item' and 'email' => int[].
+     *                    Also 'cleared' => whether to offer Undo for clearing the skipped emails.
+     * @param array $show What to show beyond the usual: 'all', 'snoozed', 'review', 'reviewall',
+     *                    'skipped' and 'skippedall' => bool
      */
     private function build_widget($keep = [], $show = [])
     {
-        $keep += ['item' => [], 'email' => []];
+        $keep += ['item' => [], 'email' => [], 'cleared' => false];
         $items = $this->get_items($keep['item']);
         $snoozed = 0; // hidden ones
         if ($items && empty($show['snoozed'])) {
@@ -784,7 +846,9 @@ class ai_inbox extends rcube_plugin
         $emails = [];
         foreach (['review', 'skipped'] as $group) {
             $open = !empty($show[$group]);
-            $emails[$group] = $this->render_emails($group, $this->get_emails($group, $keep['email'], $open), $open);
+            $cleared = $group === 'skipped' && $keep['cleared'] && isset($_SESSION['ai_inbox_cleared']);
+            $found = $this->get_emails($group, $keep['email'], $open, !empty($show[$group . 'all']));
+            $emails[$group] = $this->render_emails($group, $found, $open, $cleared);
         }
         return $this->render_items($items, $this->get_last_run(), $more, $snoozed, $emails);
     }
@@ -1043,21 +1107,48 @@ class ai_inbox extends rcube_plugin
     /**
      * A button with the number of emails, and the emails if it is open.
      */
-    private function render_emails($group, $found, $open)
+    private function render_emails($group, $found, $open, $cleared)
     {
-        if (!$found['count'] && !$found['emails']) {
-            return '';
+        $html = '';
+        if ($found['count'] || $found['emails']) {
+            $html = html::tag('button', [
+                'type' => 'button',
+                'class' => 'ai-inbox-more',
+                'data-show' => $group,
+                'aria-expanded' => $open ? 'true' : 'false',
+            ], $this->label('show' . $group, ['n' => $found['count']]));
         }
-        $html = html::tag('button', [
-            'type' => 'button',
-            'class' => 'ai-inbox-more',
-            'data-show' => $group,
-            'aria-expanded' => $open ? 'true' : 'false',
-        ], $this->label('show' . $group, ['n' => $found['count']]));
+        if ($cleared || ($group === 'skipped' && $open && $found['count'])) {
+            $html .= $this->render_clear($found, $cleared);
+        }
         if ($found['emails']) {
             $html .= html::tag('ul', ['class' => 'ai-inbox-list'], implode('', array_map([$this, 'render_email'], $found['emails'])));
+            if ($found['more'] > 0) {
+                $html .= html::tag(
+                    'button',
+                    ['type' => 'button', 'class' => 'ai-inbox-more', 'data-show' => $group . 'all'],
+                    $this->label('showmore', ['n' => $found['more']])
+                );
+            }
         }
-        return html::div(['class' => 'ai-inbox-section ai-inbox-emails ai-inbox-' . $group], $html);
+        return $html === '' ? '' : html::div(['class' => 'ai-inbox-section ai-inbox-emails ai-inbox-' . $group], $html);
+    }
+
+    /**
+     * "Clear list", which becomes a note with Undo. It works like an item.
+     */
+    private function render_clear($found, $cleared)
+    {
+        $of = $this->gettext(['name' => 'showskipped', 'vars' => ['n' => $found['count']]]);
+        return html::div(
+            ['class' => 'ai-inbox-item' . ($cleared ? ' resolved' : ''), 'data-id' => 'skipped'] + ($cleared ? ['data-state' => 'cleared'] : []),
+            html::span(['class' => 'ai-inbox-item-note'], $cleared ? $this->label('notecleared') : '')
+            . html::div(
+                ['class' => 'ai-inbox-item-actions'],
+                $this->button('clearlist', ['data-status' => 'cleared', 'data-until' => $found['last']], $of)
+                . $this->button('undo', ['data-status' => 'active'], $this->gettext('clearlist'))
+            )
+        );
     }
 
     private function render_email($email)

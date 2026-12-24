@@ -573,3 +573,40 @@ test('an email to review is decided on, then the list reloads', (t) => {
   w.mouse(w.q('[data-show]'), 'click'); // closes it again
   assert.equal(w.requests.pop().data._ai_inbox_review, undefined);
 });
+
+test('clearing the skipped emails closes their list, and undo opens it again', (t) => {
+  const w = setup(t);
+  const list = (cleared) => `<div class="ai-inbox-header" tabindex="0"></div><div class="ai-inbox-body">
+    <button class="ai-inbox-more" data-show="skipped" aria-expanded="${!cleared}">Skipped emails</button>
+    <div class="ai-inbox-item${cleared ? ' resolved' : ''}" data-id="skipped"><span class="ai-inbox-item-note"></span>
+      <button class="ai-inbox-action" data-status="cleared" data-until="132">Clear list</button>
+      <button class="ai-inbox-action" data-status="active">Undo</button></div>
+    ${cleared ? '' : '<button class="ai-inbox-more" data-show="skippedall">Show 82 more</button>'}</div>`;
+  const refreshed = (html) => {
+    const request = w.requests.pop();
+    w.reply('plugin.ai_inbox_refreshed', { request: request.data._ai_inbox, html }, request);
+    return request.data;
+  };
+  const click = (selector) => { w.q(selector).focus(); w.mouse(w.q(selector), 'click'); };
+  check(w).answer(list(true));
+  click('[data-show="skipped"]');
+  assert.equal(refreshed(list(false))._ai_inbox_skipped, 1);
+  click('[data-show="skippedall"]');
+  assert.equal(refreshed(list(false))._ai_inbox_skippedall, 1);
+
+  click('[data-status="cleared"]');
+  let request = w.requests.pop();
+  assert.deepEqual([request.data._id, request.data._status, request.data._until], ['skipped', 'cleared', '132']);
+  w.reply('plugin.ai_inbox_updated', { id: 'skipped', status: 'cleared', note: 'Skipped emails cleared' }, request);
+  let data = refreshed(list(true));
+  assert.equal(data._ai_inbox_keep, 'skipped');
+  assert.equal(data._ai_inbox_skipped, undefined);
+  assert.equal(data._ai_inbox_skippedall, undefined);
+  assert.equal(w.doc.activeElement, w.q('[data-id="skipped"] [data-status="active"]'));
+
+  click('[data-id="skipped"] [data-status="active"]');
+  request = w.requests.pop();
+  w.reply('plugin.ai_inbox_updated', { id: 'skipped', status: 'active', note: '' }, request);
+  assert.equal(w.doc.activeElement, w.q('[data-status="cleared"]'));
+  assert.equal(refreshed(list(false))._ai_inbox_skipped, 1);
+});

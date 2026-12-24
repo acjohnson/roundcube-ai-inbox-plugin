@@ -521,6 +521,71 @@ class AiInboxTest extends TestCase
         $this->assertMatchesRegularExpression('/data-id="e2".*>High priority<.*data-id="e7"/s', $html);
     }
 
+    public function test_skipped_emails_can_be_cleared_and_undo_brings_them_back()
+    {
+        $this->addTriage();
+        $clear = function ($status, $last = '') {
+            $sent = $this->request('update_item', ['_id' => 'skipped', '_status' => $status, '_until' => $last]);
+            $this->login(self::ALICE, 'alice@example.com'); // read the saved preferences
+            return $sent[0][0] === 'error' ? 'error' : $sent[0][1];
+        };
+        $this->triaged(1, ['decision' => 'skip']);
+        $this->triaged(2, ['decision' => 'skip']);
+        $this->triaged(3); // to review
+        $this->assertStringNotContainsString('Clear list', $this->render());
+        $this->assertStringContainsString('data-status="cleared" data-until="2"', $this->refresh(['_ai_inbox_skipped' => '1']));
+
+        $this->triaged(4, ['decision' => 'skip']); // since the list was shown
+        $this->assertSame(['id' => 'skipped', 'status' => 'cleared', 'note' => 'Skipped emails cleared'], $clear('cleared', '2'));
+        $html = $this->refresh(['_ai_inbox_keep' => 'skipped']);
+        $this->assertStringContainsString('>Skipped emails (1)</button>', $html);
+        $this->assertStringContainsString('>Needs review (1)</button>', $html);
+        $this->assertMatchesRegularExpression('/class="ai-inbox-item resolved" data-id="skipped".*Skipped emails cleared.*Undo/s', $html);
+        $this->assertStringNotContainsString('Skipped emails cleared', $this->render());
+        $html = $this->refresh(['_ai_inbox_skipped' => '1']);
+        $this->assertStringContainsString('Mail 4', $html);
+        $this->assertStringNotContainsString('Mail 2', $html);
+        $this->assertSame('skip', $this->db->fetch_assoc($this->db->query('SELECT decision FROM ai_inbox_emails WHERE id = 2'))['decision']);
+
+        // Clearing again leaves nothing but Undo, which goes one step back
+        $this->assertSame('error', $clear('cleared', '2'));
+        $this->assertSame('error', $clear('cleared', 'x'));
+        $clear('cleared', '4');
+        $this->assertStringNotContainsString('Skipped emails (', $this->render());
+        $this->assertStringContainsString('Skipped emails cleared', $this->refresh(['_ai_inbox_keep' => 'skipped']));
+        $this->assertSame(['id' => 'skipped', 'status' => 'active', 'note' => ''], $clear('active'));
+        $this->assertStringContainsString('>Skipped emails (1)</button>', $this->refresh(['_ai_inbox_keep' => 'skipped']));
+        $this->assertSame('error', $clear('active'));
+
+        // Each user has their own
+        $this->triaged(5, ['decision' => 'skip', 'user_id' => self::BOB]);
+        $clear('cleared', '9');
+        $this->login(self::BOB, 'bob@example.com');
+        $this->assertStringContainsString('>Skipped emails (1)</button>', $this->render());
+        $this->configure('alice@example.com');
+        $this->assertSame('error', $clear('cleared', '10'));
+    }
+
+    public function test_long_lists_of_emails_can_be_shown_in_full()
+    {
+        $this->addTriage();
+        foreach (['review' => 0, 'skipped' => 100] as $group => $start) {
+            for ($i = 1; $i <= 53; $i++) {
+                $this->triaged($start + $i, ['decision' => $group === 'review' ? 'review' : 'skip']);
+            }
+            $html = $this->refresh(["_ai_inbox_$group" => '1']);
+            $this->assertSame(50, substr_count($html, '<li'));
+            $this->assertStringContainsString('data-show="' . $group . 'all">Show 3 more</button>', $html);
+            // One just decided on is listed, but not part of the number
+            $this->exec("UPDATE ai_inbox_emails SET user_decision = 'track' WHERE id = ?", $start + 53);
+            $html = $this->refresh(["_ai_inbox_$group" => '1', '_ai_inbox_keep' => 'e' . ($start + 53)]);
+            $this->assertStringContainsString('>Show 3 more</button>', $html);
+            $html = $this->refresh(["_ai_inbox_$group" => '1', "_ai_inbox_{$group}all" => '1', '_ai_inbox_keep' => 'e' . ($start + 53)]);
+            $this->assertSame(53, substr_count($html, '<li'));
+            $this->assertStringNotContainsString('more</button>', $html);
+        }
+    }
+
     public function test_tracking_an_email_adds_an_item_and_undo_removes_it()
     {
         $this->addTriage();
