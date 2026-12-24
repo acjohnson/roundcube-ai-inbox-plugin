@@ -15,7 +15,7 @@ The plugin only displays the items. A separate worker finds them:
 
 - **Groups:** items are listed under **Overdue**, **Today**, **Tomorrow**, **This Week** (the next 7 days) and **Other**, going by your Roundcube timezone. High priority items come first in their group.
 - **Open the source email:** click an item to show its email in the preview pane, or as a full page if the pane is off. This also works for an email that was moved to another folder. The message list stays as it is, and the toolbar (Reply, Forward, Delete and so on) acts on the email shown.
-- **Resolve an item:** click **Done** or **Dismiss**. **Undo** is available until the page is reloaded.
+- **Resolve an item:** click **Done** or **Dismiss**. The item stays crossed out for at least 5 minutes, so that you can **Undo** it, and goes away with the next update. Reloading the page removes it right away.
 - **Let items update themselves:** when a later email changes, cancels or resolves something, the worker updates or closes its item. An alert that resolves, for example, usually disappears from the list by itself.
 - **Snooze an item:** click **Snooze** and pick tomorrow, a week from now, or a date. The item is hidden until then. **Show snoozed** at the end of the list shows it early, with **Undo** to bring it back.
 - **Review unsure emails:** when the LLM can't decide about an email, it appears under **Needs review**. Click **Track** to add it to your items or **Skip** to leave it out. You can then apply the same choice to everything from that sender.

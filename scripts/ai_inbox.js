@@ -4,6 +4,7 @@
   var MIN_HEIGHT = 50;
   var MAX_HEIGHT = 600;
   var KEY_STEP = 20;
+  var KEEP_TIME = 5 * 60 * 1000; // how long a resolved item stays, in ms
 
   // Toolbar commands for an email that isn't in the list. Roundcube asks
   // get_single_uid() which email some of them are for. The others only know the
@@ -162,12 +163,14 @@
   // Keep the items current, along with Roundcube's own checks for new mail
   function initRefresh(widget) {
     var request = 0; // number of the latest one
-    var clicked = {}; // items to keep if they are resolved or snoozed, so that Undo stays
+    var clicked = {}; // when each item was, to keep it for a while if resolved or snoozed, for Undo
     var show = {}; // what the user asked to see beyond the usual
 
     function addParams(data) {
       data._ai_inbox = ++request;
-      data._ai_inbox_keep = Object.keys(clicked).join(',');
+      data._ai_inbox_keep = Object.keys(clicked).filter(function (id) {
+        return Date.now() - clicked[id] < KEEP_TIME;
+      }).join(',');
       if (show.more) data._ai_inbox_all = 1;
       ['snoozed', 'review', 'skipped'].forEach(function (what) {
         if (show[what]) data['_ai_inbox_' + what] = 1;
@@ -194,7 +197,7 @@
       var button = e.target.closest('.ai-inbox-action[data-status]');
       var more = e.target.closest('.ai-inbox-more');
       if (button) {
-        clicked[button.closest('.ai-inbox-item').getAttribute('data-id')] = true;
+        clicked[button.closest('.ai-inbox-item').getAttribute('data-id')] = Date.now();
         dropAnswer();
       } else if (more) {
         // The lists of emails can be closed again
@@ -223,12 +226,13 @@
       });
 
       if (item && !widget.contains(focused)) {
-        // Back to the same button of the same item, or else its title
+        // Back to the same button of the same item, or else its title. If the
+        // item is gone, to the header, so that keyboard users stay in the widget.
         var again = widget.querySelector('.ai-inbox-item[data-id="' + item.getAttribute('data-id') + '"]');
         var status = focused.getAttribute('data-status');
         var target = again && ((status && again.querySelector('[data-status="' + status + '"]')) ||
           again.querySelector('button.ai-inbox-item-title'));
-        if (target) target.focus();
+        (target || widget.querySelector('.ai-inbox-header')).focus();
       } else if (shown && !widget.contains(focused)) {
         var opener = widget.querySelector('[data-show="' + shown + '"]');
         if (opener) opener.focus();

@@ -409,6 +409,32 @@ test('an update from before a status change is ignored, and resolved items are a
   assert.equal(w.q('.ai-inbox-item .ai-inbox-item-title').textContent, 'New');
 });
 
+test('a resolved item goes away 5 minutes after the last click on it', (t) => {
+  const w = setup(t);
+  const { Date } = w.doc.defaultView;
+  let now = Date.now();
+  Date.now = () => now;
+  const minutes = (n) => { now += n * 60000; };
+  const click = (status) => {
+    w.mouse(w.q(`[data-status="${status}"]`), 'click');
+    w.reply('plugin.ai_inbox_updated', { id: 7, status, note: '' }, w.requests.pop());
+  };
+  click('completed');
+  minutes(4);
+  assert.equal(check(w).data._ai_inbox_keep, '7');
+  click('active');
+  click('cancelled');
+  minutes(4);
+  assert.equal(check(w).data._ai_inbox_keep, '7');
+  minutes(1);
+  w.q('.ai-inbox-item [data-status="active"]').focus();
+  const late = check(w);
+  assert.equal(late.data._ai_inbox_keep, '');
+  late.answer(page(row(8, 'Rest')));
+  assert.equal(w.q('[data-id="7"]'), null);
+  assert.equal(w.doc.activeElement, w.q('.ai-inbox-header'));
+});
+
 test('"Show more" loads the rest and later updates keep it', (t) => {
   const w = setup(t);
   const first = check(w);
