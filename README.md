@@ -16,6 +16,7 @@ The plugin only displays the items. A separate worker finds them:
 - **Groups:** items are listed under **Overdue**, **Today**, **Tomorrow**, **This Week** (the next 7 days) and **Other**, going by your Roundcube timezone. High priority items come first in their group.
 - **Open the source email:** click an item to show its email in the preview pane, or as a full page if the pane is off. This also works for an email that was moved to another folder. The message list stays as it is, and the toolbar (Reply, Forward, Delete and so on) acts on the email shown.
 - **Resolve an item:** click **Done** or **Dismiss**. **Undo** is available until the page is reloaded.
+- **Let items update themselves:** when a later email changes, cancels or resolves something, the worker updates or closes its item. An alert that resolves, for example, usually disappears from the list by itself.
 - **Snooze an item:** click **Snooze** and pick tomorrow, a week from now, or a date. The item is hidden until then. **Show snoozed** at the end of the list shows it early, with **Undo** to bring it back.
 - **Review unsure emails:** when the LLM can't decide about an email, it appears under **Needs review**. Click **Track** to add it to your items or **Skip** to leave it out. You can then apply the same choice to everything from that sender.
 - **Check what was skipped:** **Skipped emails** at the end lists the last 14 days, each with the LLM's reason. **Track** adds one to your items.
@@ -61,9 +62,17 @@ Run `git pull` in `plugins/ai_inbox`, or `composer update acjohnson/ai_inbox` if
 
 Under **Settings > Preferences > AI Inbox**, each user can choose:
 
-- **Folders to watch:** if a filter moves emails out of the inbox, select the folder it moves them to. Emails in other folders are never checked.
+- **Folders to watch:** if a filter moves emails out of the inbox, select the folder it moves them to. Keep the inbox selected too, because only selected folders are checked. The worker starts a newly added folder with recent emails only (the last 7 days by default).
 - **What to track:** which monitoring alerts and failed builds to track, and what to do when the LLM is unsure.
 - **Your rules:** senders or subjects to always or never track, and instructions for the LLM in your own words.
+
+Rules always apply, while the LLM usually follows instructions. For example:
+
+| Field | Example | Effect |
+|-------|---------|--------|
+| Always track | `billing@example.com` | Tracks emails with this address in the sender or subject |
+| Never track | `github.com \| dependabot` | Skips emails with `github.com` in the sender and `dependabot` in the subject |
+| Instructions for the LLM | `Skip stock price alerts unless an order failed.` | Guides the LLM on emails that no rule matches |
 
 Changes apply to emails the worker checks from then on. This section, Needs review and Skipped emails appear once the worker saves its [decisions](#ai_inbox_emails). With an older worker, the rest of the widget works as before.
 
@@ -105,6 +114,13 @@ Messages the widget can show:
 | Could not find this email | It was deleted, or it was moved and can't be identified (see [`ai_inbox_emails`](#ai_inbox_emails)) |
 | Could not load action items | The database query failed, for example because a table or `user_id` is missing. See Roundcube's error log. |
 | Could not check the last update | Same, for the `ai_inbox_runs` table |
+
+If an email you expected isn't in the list:
+
+1. Look under **Needs review** and **Skipped emails**. The reason is shown next to each email.
+2. Check that its folder is selected under [Preferences](#preferences). If a filter moves the email, that is the folder it ends up in.
+3. Give the worker time. It runs every 15 minutes by default and checks a limited number of emails per run, so a newly added folder can take a few runs.
+4. Check the worker's log, which has the decision and reason for every email.
 
 If the widget doesn't appear at all, check these:
 
@@ -175,7 +191,7 @@ These columns are optional too, but only work together:
 |--------|------|-------------|
 | `id` | INT (PK) | Unique identifier |
 | `processed_at` | DATETIME | When the worker checked the email |
-| `decision` | VARCHAR | `track`, `skip` or `review` |
+| `decision` | VARCHAR | `track`, `skip` or `review`. Anything else isn't listed: the roundcube-ai-inbox worker uses `duplicate` for a second copy of an email, such as one that was moved. |
 | `reason` | TEXT | Why, in a short sentence shown to the user |
 | `priority` | VARCHAR | `high`, `normal` or `low` |
 | `user_decision` | VARCHAR | Written by the plugin: `track`, `skip`, or `NULL` if the user hasn't decided. A worker should never change it. |
