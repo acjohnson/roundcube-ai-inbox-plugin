@@ -1842,8 +1842,9 @@ class ai_inbox extends rcube_plugin
         return html::div(
             ['class' => 'ai-inbox-item-actions'],
             $button('done', ['data-status' => 'completed'])
-            . $button('dismiss', ['data-status' => 'cancelled'])
+            // Dismiss is last here and under Needs review
             . $button('snooze', ['data-snooze' => 'toggle', 'aria-expanded' => 'false'])
+            . $button('dismiss', ['data-status' => 'cancelled'])
             . (!empty($item['source_uid']) && $this->has_triage() ? $button('skipsimilar', ['data-status' => 'unlike']) : '')
             . $button('undo', ['data-status' => 'active'])
         ) . html::tag(

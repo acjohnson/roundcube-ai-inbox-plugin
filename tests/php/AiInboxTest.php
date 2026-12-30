@@ -643,6 +643,22 @@ class AiInboxTest extends TestCase
         $this->assertSame('active', $this->status(7));
     }
 
+    public function test_dismiss_is_always_the_third_button()
+    {
+        $this->addTriage();
+        $this->triaged(1);
+        $this->item();
+        foreach ([$this->render(), $this->refresh(['_ai_inbox_review' => '1'])] as $html) {
+            preg_match_all('/ai-inbox-item-actions">(.*?)<\/div>/s', $html, $lists);
+            $this->assertNotEmpty($lists[1]);
+            foreach ($lists[1] as $list) {
+                preg_match_all('/>([^<]+)<\/button>/', $list, $names);
+                $this->assertSame('Dismiss', $names[1][2]);
+            }
+        }
+        $this->assertCount(2, $lists[1]);
+    }
+
     public function test_dismissing_an_email_teaches_nothing()
     {
         $this->addTriage();
