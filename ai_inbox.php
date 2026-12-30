@@ -23,7 +23,8 @@ class ai_inbox extends rcube_plugin
     // Days for which skipped emails are listed
     const SKIPPED_DAYS = 14;
 
-    // Decisions about emails that have no row yet, kept in the preferences
+    // Decisions about emails that have no row yet, kept in the preferences.
+    // Also how many of all decisions the worker gives to the LLM.
     const EXAMPLES = 30;
 
     // Always track and Never track rules of each kind
@@ -50,6 +51,12 @@ class ai_inbox extends rcube_plugin
             $this->add_hook('preferences_sections_list', [$this, 'preferences_section']);
             $this->add_hook('preferences_list', [$this, 'preferences_form']);
             $this->add_hook('preferences_save', [$this, 'preferences_save']);
+            $this->register_action('plugin.ai_inbox.forget', [$this, 'forget_choice']);
+            // Saving shows the form again
+            if (in_array((string) rcube::get_instance()->action, ['edit-prefs', 'save-prefs'], true)) {
+                $this->include_stylesheet('styles/ai_inbox.css');
+                $this->include_script('scripts/ai_inbox.js');
+            }
             return;
         }
 
@@ -340,7 +347,7 @@ class ai_inbox extends rcube_plugin
         $rcube = rcube::get_instance();
         $db = $rcube->get_dbh();
         $row = [
-            'title' => trim((string) $email['subject']) !== '' ? $email['subject'] : $rcube->gettext('nosubject'),
+            'title' => $this->subject($email),
             'due_bucket' => 'other',
             'status' => 'active',
             'source_uid' => $email['uid'],
@@ -362,7 +369,7 @@ class ai_inbox extends rcube_plugin
     {
         $db = rcube::get_instance()->get_dbh();
         return $db->fetch_assoc($db->limitquery(
-            'SELECT id, status FROM ai_inbox_items WHERE source_uid = ? AND source_folder = ? AND '
+            'SELECT id, status, title FROM ai_inbox_items WHERE source_uid = ? AND source_folder = ? AND '
             . $this->owner_condition($db) . ' ORDER BY id DESC',
             0,
             1,
@@ -516,6 +523,13 @@ class ai_inbox extends rcube_plugin
             $settings = $this->settings();
             $settings['folders'] = array_values(array_unique(array_merge($this->watched_folders(), [$email['folder']])));
             $error = $this->save_settings($settings) ? null : $this->gettext('updatefailed');
+        } elseif ($email && $status === 'forget') {
+            $error = $this->forget($email) ? null : $this->gettext('updatefailed');
+            if ($error === null) {
+                $output->command('plugin.ai_inbox_changed', []); // its item may be gone
+                $output->show_message($this->gettext('forgotten'), 'confirmation');
+                $email = $this->shown_email();
+            }
         } elseif ($email && $status === 'unrule') {
             $error = $this->set_rule(rcube_utils::get_input_string('_rule', rcube_utils::INPUT_POST, true), '') ? null : $this->gettext('updatefailed');
         }
@@ -605,7 +619,8 @@ class ai_inbox extends rcube_plugin
     /** The latest item made from this email, wherever it was at the time */
     private function shown_item($email)
     {
-        return $this->email_item($email) ?: $this->email_item(['uid' => $email['here'][0], 'folder' => $email['here'][1]]);
+        $here = $email['here'] ?? [$email['uid'], $email['folder']];
+        return $this->email_item($email) ?: $this->email_item(['uid' => $here[0], 'folder' => $here[1]]);
     }
 
     /**
@@ -765,21 +780,114 @@ class ai_inbox extends rcube_plugin
         return rcube::get_instance()->user->save_prefs(['ai_inbox_examples' => array_slice($examples, 0, self::EXAMPLES)], true);
     }
 
-    /** What happened to the email so far, and why */
+    /** @return string|null 'track', 'skip', or null if the user hasn't decided on this email */
+    private function user_choice($email)
+    {
+        if ($email['user_decision'] || $email['id']) {
+            return $email['user_decision'] ?: null;
+        }
+        foreach ($this->examples() as $example) {
+            if ($this->is_example($example, $email)) {
+                return $example['decision'];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Take back what the user decided about an email, so that the LLM no longer
+     * gets it as an example. Rules stay as they are.
+     */
+    private function forget($email)
+    {
+        $item = $this->user_choice($email) === 'track' ? $this->shown_item($email) : null;
+        // Keep what the worker has put on the list, or worked on since. An item
+        // from track_email() has the subject as its title.
+        if ($item && $item['status'] === 'active' && $item['title'] === $this->subject($email) && !$this->set_status($item['id'], 'cancelled')) {
+            return false;
+        }
+        return $this->set_decision($email, null);
+    }
+
+    /**
+     * The decisions the worker gives to the LLM as examples: the latest ones,
+     * half of them "track" and half "skip" if there are enough of both.
+     *
+     * @return array[] Emails by the ID to forget them with
+     */
+    private function learned()
+    {
+        $db = rcube::get_instance()->get_dbh();
+        $examples = $this->examples();
+        $found = ['track' => [], 'skip' => []];
+        foreach ($examples as $example) {
+            $found[$example['decision']][$this->example_id($example)] = $example;
+        }
+        foreach (array_keys($found) as $decision) {
+            $result = $db->limitquery(
+                'SELECT * FROM ai_inbox_emails WHERE user_decision = ? AND ' . $this->owner_condition($db) . ' ORDER BY processed_at DESC, id DESC',
+                0,
+                self::EXAMPLES,
+                $decision
+            );
+            while ($result && ($row = $db->fetch_assoc($result))) {
+                $known = array_filter($examples, function ($example) use ($row) {
+                    return $this->is_example($example, $row);
+                });
+                if (!$known) {
+                    $found[$decision]['e' . $row['id']] = ['decision' => $decision] + $row;
+                }
+            }
+        }
+        $half = (int) (self::EXAMPLES / 2);
+        $tracks = array_slice($found['track'], 0, max($half, self::EXAMPLES - count($found['skip'])), true);
+        return $tracks + array_slice($found['skip'], 0, self::EXAMPLES - count($tracks), true);
+    }
+
+    private function example_id($example)
+    {
+        return 'x' . md5($example['uid'] . '/' . $example['folder']);
+    }
+
+    /**
+     * Ajax action: forget a decision listed in the preferences.
+     */
+    public function forget_choice()
+    {
+        $output = rcube::get_instance()->output;
+        $id = rcube_utils::get_input_string('_id', rcube_utils::INPUT_POST);
+        $email = null;
+        if ($this->widget_allowed() && $this->has_triage()) {
+            if (strpos($id, 'e') === 0) {
+                $email = $this->get_email($this->parse_id($id)[1]);
+            }
+            foreach ($this->examples() as $example) {
+                if ($this->example_id($example) === $id) {
+                    $example = $this->example_at($example['uid'], $example['folder']);
+                    // The worker may have checked the email since
+                    $email = ($this->checked_email($example) ?: []) + $example;
+                }
+            }
+        }
+        // Already gone is fine too, such as from another window
+        if ($this->widget_allowed() && $id !== '' && (!$email || $this->forget($email))) {
+            $output->command('plugin.ai_inbox_forgotten', ['id' => $id]);
+            $output->show_message($this->gettext('forgotten'), 'confirmation');
+        } else {
+            $output->show_message($this->gettext('updatefailed'), 'error');
+        }
+        $output->send();
+    }
+
+    /** What happened to the email so far, and why. '' if only the user's own choice counts. */
     private function email_history($email)
     {
         $item = $this->shown_item($email);
         if ($item && $item['status'] !== 'cancelled') {
             return $this->gettext($item['status'] === 'active' ? 'historylisted' : 'historydone');
         }
-        $choice = $email['user_decision'];
-        foreach ($email['id'] ? [] : $this->examples() as $example) {
-            if ($this->is_example($example, $email)) {
-                $choice = $example['decision'];
-            }
-        }
-        if ($choice) {
-            return $this->gettext($choice === 'track' ? 'historyyoutrack' : 'historyyouskip');
+        if ($this->user_choice($email)) {
+            return '';
         }
         if (!$email['id']) {
             return $this->gettext(in_array($email['folder'], $this->watched_folders(), true) ? 'historynone' : 'historyunwatched');
@@ -807,14 +915,20 @@ class ai_inbox extends rcube_plugin
 
     private function render_panel($email)
     {
-        $subject = $email['subject'] !== '' && $email['subject'] !== null ? $email['subject'] : rcube::get_instance()->gettext('nosubject');
+        $subject = $this->subject($email);
         $html = html::div(['class' => 'ai-inbox-panel-subject'], $this->esc($subject));
 
         $history = $this->esc($this->email_history($email));
         if (!$email['id'] && !in_array($email['folder'], $this->watched_folders(), true) && $this->can_watch($email['folder'])) {
             $history .= ' ' . $this->panel_button('watchfolder', ['data-do' => 'watch'], $email['folder']);
         }
-        $html .= html::p('ai-inbox-panel-history', $history);
+        if ($history !== '') {
+            $html .= html::p('ai-inbox-panel-history', $history);
+        }
+        if ($choice = $this->user_choice($email)) {
+            $html .= html::p('ai-inbox-panel-choice', $this->label('historyyou' . $choice) . ' '
+                . $this->panel_button('forgetchoice', ['data-do' => 'forget'], $subject));
+        }
         foreach (['always', 'never'] as $list) {
             foreach ($this->matching_rules($email, $list) as $rule) {
                 $html .= html::p('ai-inbox-panel-rule', $this->label('matches' . $list, ['rule' => $rule]) . ' '
@@ -849,6 +963,11 @@ class ai_inbox extends rcube_plugin
             $html .= html::label(null, html::tag('input', $attrs) . ' ' . $label) . ($after[$value] ?? '');
         }
         return html::tag('fieldset', null, $html);
+    }
+
+    private function subject($email)
+    {
+        return trim((string) $email['subject']) !== '' ? $email['subject'] : rcube::get_instance()->gettext('nosubject');
     }
 
     private function panel_button($label, $attrs, $of)
@@ -972,6 +1091,11 @@ class ai_inbox extends rcube_plugin
         $options['instructionshelp'] = ['content' => $this->help('instructionshelp')];
         $args['blocks']['rules'] = ['name' => $this->label('yourrules'), 'options' => $options];
 
+        $args['blocks']['learned'] = ['name' => $this->label('learned'), 'options' => [
+            'help' => ['content' => $this->help('learnedhelp')],
+            'list' => ['content' => $this->render_learned()],
+        ]];
+
         $id = 'ai-inbox-hide-skipped';
         $checkbox = new html_checkbox(['name' => '_ai_inbox_hide_skipped', 'id' => $id, 'value' => 1]);
         $args['blocks']['display'] = ['name' => $this->label('display'), 'options' => [
@@ -1010,6 +1134,20 @@ class ai_inbox extends rcube_plugin
         // Not one of the settings above, as it is no business of the worker's
         $args['prefs']['ai_inbox_hide_skipped'] = (bool) rcube_utils::get_input_string('_ai_inbox_hide_skipped', rcube_utils::INPUT_POST);
         return $args;
+    }
+
+    private function render_learned()
+    {
+        $html = '';
+        foreach ($this->learned() as $id => $email) {
+            $subject = $this->subject($email);
+            $html .= html::tag('li', ['data-id' => $id],
+                html::span('ai-inbox-learned-choice', $this->label('choice' . $email['decision']))
+                . html::div('ai-inbox-learned-email', $this->esc($subject) . html::div('hint', $this->esc($email['sender'])))
+                . $this->panel_button('forget', ['class' => 'ai-inbox-forget'], $subject));
+        }
+        return html::tag('ul', 'ai-inbox-learned', $html)
+            . html::p(['class' => 'ai-inbox-learned-none'] + ($html === '' ? [] : ['style' => 'display: none']), $this->label('learnednone'));
     }
 
     private function help($name)

@@ -973,6 +973,103 @@ class AiInboxTest extends TestCase
         $this->assertCount(200, $this->settings()['always']);
     }
 
+    private function learned()
+    {
+        $this->mail([]);
+        $list = $this->plugin()->preferences_form(['section' => 'ai_inbox', 'current' => 'ai_inbox', 'blocks' => []])['blocks']['learned']['options']['list']['content'];
+        preg_match_all('/<li data-id="(\w+)"><span[^>]*>(\w+)<\/span><div[^>]*>(.*?)<div/', $list, $m, PREG_SET_ORDER);
+        $this->assertSame(!$m, strpos($list, 'display: none') === false);
+        return array_combine(array_column($m, 1), array_map(function ($row) { return "$row[2] $row[3]"; }, $m));
+    }
+
+    private function forget($id)
+    {
+        $sent = $this->request('forget_choice', ['_id' => $id]);
+        $this->login(self::ALICE, 'alice@example.com');
+        return $sent[0][0];
+    }
+
+    public function test_choices_are_listed_and_can_be_forgotten()
+    {
+        $this->addTriage();
+        $this->exec('ALTER TABLE ai_inbox_emails ADD COLUMN message_id TEXT');
+        $this->assertSame([], $this->learned());
+        $this->mail(['Alerts' => [101 => $this->alert()]]);
+        $this->panel('track', ['_how' => 'llm']);
+        $this->triaged(1, ['uid' => '7', 'subject' => '<b>One</b>', 'user_decision' => 'skip']);
+        $this->triaged(2, ['uid' => '8', 'subject' => '', 'user_decision' => 'track']);
+        $this->triaged(3);
+        $this->triaged(4, ['user_id' => self::BOB, 'user_decision' => 'track']);
+        $list = $this->learned();
+        $this->assertSame(['Track [FIRING:1] Disk full on db-01', 'Track [nosubject]', 'Skip &lt;b&gt;One&lt;/b&gt;'], array_values($list));
+        $this->assertSame('e1', array_keys($list)[2]);
+
+        // Once the worker has checked the email, even in another folder, it is listed once
+        $this->triaged(5, ['uid' => '9', 'folder' => 'Later', 'message_id' => '<a@b>', 'subject' => '[FIRING:1] Disk full on db-01', 'decision' => 'track', 'user_decision' => 'track']);
+        $this->assertSame($list, $this->learned());
+        $this->assertSame('plugin.ai_inbox_forgotten', $this->forget(array_keys($list)[0]));
+        $this->assertSame([], $this->examples());
+        $this->assertNull($this->decision(5));
+        $this->assertSame(['cancelled 101 Alerts [FIRING:1] Disk full on db-01'], $this->items());
+
+        $this->assertSame('plugin.ai_inbox_forgotten', $this->forget('e1'));
+        $this->assertNull($this->decision(1));
+        $this->forget('e4');
+        $this->assertSame('track', $this->decision(4));
+        $this->assertSame(['Track [nosubject]'], array_values($this->learned()));
+        $this->assertSame('error', $this->forget(''));
+        $this->configure('bob@example.com');
+        $this->assertSame('error', $this->forget('e2'));
+        $this->assertSame('track', $this->decision(2));
+    }
+
+    public function test_the_choices_listed_are_those_the_llm_gets()
+    {
+        $this->addTriage();
+        for ($i = 1; $i <= 40; $i++) {
+            $this->triaged($i, ['user_decision' => $i <= 20 ? 'track' : 'skip']);
+        }
+        $ids = function ($from, $to) { return array_map(function ($i) { return "e$i"; }, range($from, $to)); };
+        $this->assertSame(array_merge($ids(20, 6), $ids(40, 26)), array_keys($this->learned()));
+        $this->exec('DELETE FROM ai_inbox_emails WHERE id > 25');
+        $this->assertSame(array_merge($ids(20, 1), $ids(25, 21)), array_keys($this->learned()));
+        $this->exec("UPDATE ai_inbox_emails SET user_decision = 'skip' WHERE id > 5");
+        $this->assertCount(25, $this->learned());
+        for ($i = 26; $i <= 40; $i++) {
+            $this->triaged($i, ['user_decision' => 'skip']);
+        }
+        $this->assertSame(array_merge($ids(5, 1), $ids(40, 16)), array_keys($this->learned()));
+    }
+
+    public function test_a_choice_can_be_forgotten_from_the_panel()
+    {
+        $this->addTriage();
+        $this->mail(['Alerts' => [101 => $this->alert()]]);
+        $this->assertStringNotContainsString('data-do="forget"', $this->panel('show'));
+        $this->panel('track', ['_how' => 'sender']);
+        $html = $this->panel('show');
+        $this->assertStringContainsString('is on your list', $html);
+        $this->assertStringContainsString('You chose to track', $html);
+        $this->assertStringContainsString('data-do="forget"', $html);
+
+        $this->assertSame('plugin.ai_inbox_changed', $this->panel('forget'));
+        $this->assertSame([], $this->examples());
+        $this->assertSame(['cancelled 101 Alerts [FIRING:1] Disk full on db-01'], $this->items());
+        $html = $this->panel('show');
+        $this->assertStringNotContainsString('You chose', $html);
+        $this->assertStringContainsString('Always track rule: alerts@example.com', $html); // rules stay
+
+        // The LLM's own decision counts again, and an item it made stays
+        $this->exec('DELETE FROM ai_inbox_items');
+        $this->triaged(1, ['decision' => 'track', 'reason' => 'Urgent', 'user_decision' => 'track']);
+        $this->item(['source_uid' => '101', 'source_folder' => 'Alerts', 'title' => 'Free up space']);
+        $this->panel('forget');
+        $this->assertNull($this->decision(1));
+        $this->assertSame(['active 101 Alerts Free up space'], $this->items());
+        $this->exec('DELETE FROM ai_inbox_items');
+        $this->assertStringContainsString('Tracked: Urgent', $this->panel('show'));
+    }
+
     /** @dataProvider subjects */
     public function test_suggested_words($subject, $words)
     {

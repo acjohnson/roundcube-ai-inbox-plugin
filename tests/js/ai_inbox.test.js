@@ -712,3 +712,24 @@ test('the toolbar button works for an email that is not in the list, and on its 
   ({ data } = w.requests.pop());
   assert.deepEqual([data._uid, data._mbox], ['5', 'INBOX']);
 });
+
+test('choices can be forgotten in the preferences', (t) => {
+  const w = setup(t);
+  w.rcmail.task = 'settings';
+  w.widget.outerHTML = `<ul class="ai-inbox-learned"><li data-id="e1"><button class="ai-inbox-forget">Forget</button></li>
+    <li data-id="x2"><button class="ai-inbox-forget">Forget</button></li></ul><p class="ai-inbox-learned-none" style="display: none">Nothing yet</p>`;
+  w.doc.defaultView.eval(widgetScript);
+  w.rcmail.triggerEvent('init', {});
+  w.q('.ai-inbox-forget').focus();
+  w.mouse(w.q('.ai-inbox-forget'), 'click');
+  const request = w.requests.pop();
+  assert.match(request.url, /_action=plugin\.ai_inbox\.forget/);
+  assert.equal(request.data._id, 'e1');
+  w.reply('plugin.ai_inbox_forgotten', { id: 'e1' }, request);
+  assert.equal(w.q('[data-id="e1"]'), null);
+  assert.equal(w.doc.activeElement, w.q('[data-id="x2"] button'));
+  assert.equal(w.q('.ai-inbox-learned-none').style.display, 'none');
+  w.mouse(w.q('.ai-inbox-forget'), 'click');
+  w.reply('plugin.ai_inbox_forgotten', { id: 'x2' });
+  assert.equal(w.q('.ai-inbox-learned-none').style.display, '');
+});
