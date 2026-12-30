@@ -18,7 +18,7 @@ The plugin only displays the items. A separate worker finds them:
 - **Resolve an item:** click **Done** or **Dismiss**. The item stays crossed out for at least 5 minutes, so that you can **Undo** it, and goes away with the next update. Reloading the page removes it right away.
 - **Let items update themselves:** when a later email changes, cancels or resolves something, the worker updates or closes its item. An alert that resolves, for example, usually disappears from the list by itself.
 - **Snooze an item:** click **Snooze** and pick tomorrow, a week from now, or a date. The item is hidden until then. **Show snoozed** at the end of the list shows it early, with **Undo** to bring it back.
-- **Review unsure emails:** when the LLM can't decide about an email, it appears under **Needs review**. Click **Track** to add it to your items or **Skip** to leave it out. You can then apply the same choice to everything from that sender.
+- **Review unsure emails:** when the LLM can't decide about an email, it appears under **Needs review**. Click **Track** to add it to your items or **Skip** to leave it out. Both teach the LLM to treat similar emails the same way. If neither fits, **Dismiss** only takes the email off the list. You can then apply the same choice to everything from that sender.
 - **Check what was skipped:** **Skipped emails** at the end lists the last 14 days, each with the LLM's reason. **Track** adds one to your items. This is a log, so you don't have to go through it. **Clear list** hides what is there so far, so that you only see what is skipped from then on. No email is deleted.
 - **Teach the LLM:** after **Dismiss**, click **Skip similar emails** if the item shouldn't have been there. The worker gives the LLM your decisions as examples.
 - **Track an email it missed:** select or open the email and click **AI Inbox** in the toolbar. This shows whether the email was checked and why it was skipped. Choose **Track** or **Skip**, and what else that is for: whatever the LLM finds similar, emails from this sender with certain words in the subject, or everything from this sender. For the last two, you see how many recent emails match before you save the rule. If you have decided on the email before, **Forget my choice** takes that back. If the [contextmenu](https://github.com/johndoh/roundcube-contextmenu) plugin is installed, **AI Inbox** is also there when you right-click an email in the list.
@@ -200,7 +200,7 @@ These columns are optional too, but only work together:
 | `decision` | VARCHAR | `track`, `skip` or `review`. Anything else isn't listed: the roundcube-ai-inbox worker uses `duplicate` for a second copy of an email, such as one that was moved. |
 | `reason` | TEXT | Why, in a short sentence shown to the user |
 | `priority` | VARCHAR | `high`, `normal` or `low` |
-| `user_decision` | VARCHAR | Written by the plugin: `track`, `skip`, or `NULL` if the user hasn't decided. A worker should never change it. |
+| `user_decision` | VARCHAR | Written by the plugin: `track`, `skip`, `dismiss`, or `NULL` if the user hasn't decided. `dismiss` only takes an email off Needs review, so it must not be given to the LLM as an example. A worker should never change it. |
 
 ## Development
 

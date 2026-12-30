@@ -296,6 +296,9 @@ class ai_inbox extends rcube_plugin
                 return $this->track_email($email) && $this->set_decision($email, 'track');
             case 'skip':
                 return $this->set_decision($email, 'skip');
+            case 'dismiss':
+                // Only takes it off the list. The worker doesn't read this value.
+                return $email['decision'] === 'review' && $this->set_decision($email, 'dismiss');
             case 'unlike':
                 return $item_id && $this->set_status($item_id, 'cancelled') && $this->set_decision($email, 'skip');
             case 'always':
@@ -784,7 +787,7 @@ class ai_inbox extends rcube_plugin
     private function user_choice($email)
     {
         if ($email['user_decision'] || $email['id']) {
-            return $email['user_decision'] ?: null;
+            return in_array($email['user_decision'], ['track', 'skip'], true) ? $email['user_decision'] : null;
         }
         foreach ($this->examples() as $example) {
             if ($this->is_example($example, $email)) {
@@ -888,6 +891,9 @@ class ai_inbox extends rcube_plugin
         }
         if ($this->user_choice($email)) {
             return '';
+        }
+        if ($email['user_decision'] === 'dismiss') {
+            return $this->gettext('historydismissed');
         }
         if (!$email['id']) {
             return $this->gettext(in_array($email['folder'], $this->watched_folders(), true) ? 'historynone' : 'historyunwatched');
@@ -1751,9 +1757,10 @@ class ai_inbox extends rcube_plugin
             $attrs['class'] .= ' resolved';
             $attrs['data-state'] = $email['state'];
         }
-        $buttons = $this->button('track', ['data-status' => 'track'], $subject);
+        $buttons = $this->button('track', ['data-status' => 'track', 'title' => $this->gettext('trackhint')], $subject);
         if ($email['decision'] === 'review') {
-            $buttons .= $this->button('skip', ['data-status' => 'skip'], $subject);
+            $buttons .= $this->button('skip', ['data-status' => 'skip', 'title' => $this->gettext('skiphint')], $subject)
+                . $this->button('dismiss', ['data-status' => 'dismiss', 'title' => $this->gettext('dismisshint')], $subject);
         }
         if ($this->address($email['sender']) !== '') {
             $buttons .= $this->button('alwayssender', ['data-status' => 'always'], $subject)
