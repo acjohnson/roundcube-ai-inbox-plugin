@@ -590,7 +590,7 @@ class AiInboxTest extends TestCase
     {
         $this->addTriage();
         $this->triaged(1, ['priority' => 'high']);
-        $this->assertSame(['id' => 'e1', 'status' => 'track', 'note' => 'Added to your items'], $this->decideOn('e1', 'track'));
+        $this->assertSame(['id' => 'e1', 'status' => 'track', 'note' => 'Added to your items. The LLM will learn from this.'], $this->decideOn('e1', 'track'));
         $this->assertSame('track', $this->decision(1));
         $item = $this->db->fetch_assoc($this->db->query('SELECT * FROM ai_inbox_items'));
         $this->assertSame(
@@ -641,6 +641,30 @@ class AiInboxTest extends TestCase
         $this->decideOn('7', 'active');
         $this->assertNull($this->decision(1));
         $this->assertSame('active', $this->status(7));
+    }
+
+    public function test_dismissing_an_email_teaches_nothing()
+    {
+        $this->addTriage();
+        $this->triaged(1);
+        $this->triaged(2, ['decision' => 'skip']);
+        $this->assertSame('error', $this->decideOn('e2', 'dismiss')); // only offered under Needs review
+        $this->assertStringContainsString('Dismissed', $this->decideOn('e1', 'dismiss')['note']);
+        $this->assertSame('dismiss', $this->decision(1));
+        $this->assertSame([], $this->items());
+        $this->assertSame([], $this->learned());
+        $html = $this->render();
+        $this->assertStringNotContainsString('Needs review', $html);
+        $this->assertStringContainsString('Skipped emails (1)', $html);
+
+        $this->mail(['Alerts' => [101 => $this->alert()]]);
+        $html = $this->panel('show');
+        $this->assertStringContainsString('you dismissed it', $html);
+        $this->assertStringNotContainsString('data-do="forget"', $html);
+
+        $this->decideOn('e1', 'active');
+        $this->assertNull($this->decision(1));
+        $this->assertStringContainsString('Needs review (1)', $this->render());
     }
 
     public function test_another_users_email_cannot_be_decided_on()
