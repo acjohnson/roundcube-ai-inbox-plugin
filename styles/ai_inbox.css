@@ -364,7 +364,10 @@ a.button.ai-inbox-email::before {
   margin: 0 0 4px 22px;
 }
 
-.ai-inbox-panel button {
+.ai-inbox-panel button,
+.ai-inbox-learned .ai-inbox-forget,
+html.dark-mode .ai-inbox-panel button,
+html.dark-mode .ai-inbox-learned .ai-inbox-forget {
   padding: 0;
   border: 0;
   background: none;
@@ -376,4 +379,31 @@ a.button.ai-inbox-email::before {
 .ai-inbox-panel .ai-inbox-panel-count {
   min-height: 1.4em;
   font-style: italic;
+}
+
+/* The user's choices, in the preferences */
+.ai-inbox-learned {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.ai-inbox-learned li {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 5px 0;
+}
+
+.ai-inbox-learned-choice {
+  flex: 0 0 3em;
+  font-weight: 600;
+}
+
+.ai-inbox-learned-email {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

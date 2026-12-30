@@ -200,6 +200,7 @@
     });
 
     rcmail.addEventListener('plugin.ai_inbox_decided', reload);
+    rcmail.addEventListener('plugin.ai_inbox_changed', reload);
 
     widget.addEventListener('click', function (e) {
       var button = e.target.closest('.ai-inbox-action[data-status]');
@@ -333,7 +334,29 @@
     });
   }
 
+  // The list of the user's choices in the preferences
+  function initLearned() {
+    var list = document.querySelector('.ai-inbox-learned');
+    if (!list || typeof rcmail === 'undefined') return;
+
+    list.addEventListener('click', function (e) {
+      var button = e.target.closest('.ai-inbox-forget');
+      if (!button) return;
+      rcmail.http_post('plugin.ai_inbox.forget', { _id: button.closest('li').getAttribute('data-id') }, rcmail.display_message('', 'loading'));
+    });
+    rcmail.addEventListener('plugin.ai_inbox_forgotten', function (data) {
+      var item = list.querySelector('[data-id="' + data.id + '"]');
+      if (!item) return;
+      var next = item.nextElementSibling || item.previousElementSibling;
+      var focused = item.contains(document.activeElement);
+      item.remove();
+      if (!next) document.querySelector('.ai-inbox-learned-none').style.display = '';
+      else if (focused) next.querySelector('.ai-inbox-forget').focus();
+    });
+  }
+
   function init() {
+    initLearned();
     var widget = document.getElementById('ai-inbox-widget');
     if (!widget || typeof rcmail === 'undefined') return;
 
@@ -480,7 +503,9 @@
   }
 
   // Once Roundcube is ready, which is when it has set its commands
-  if (typeof rcmail !== 'undefined') rcmail.addEventListener('init', initPanel);
+  if (typeof rcmail !== 'undefined') rcmail.addEventListener('init', function () {
+    if (rcmail.task === 'mail') initPanel();
+  });
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
