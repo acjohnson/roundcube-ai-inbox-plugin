@@ -317,6 +317,10 @@ class ai_inbox extends rcube_plugin
         if (!$email['id']) {
             return $this->set_example($email, $decision);
         }
+        // The row counts from now on, so an example from before must not contradict it
+        if (!$this->set_example($email, null)) {
+            return false;
+        }
         $db = rcube::get_instance()->get_dbh();
         return (bool) $db->query(
             'UPDATE ai_inbox_emails SET user_decision = ? WHERE id = ? AND ' . $this->owner_condition($db),
@@ -391,11 +395,17 @@ class ai_inbox extends rcube_plugin
         if (!$item) {
             return null;
         }
-        return $db->fetch_assoc($db->query(
+        $email = $db->fetch_assoc($db->query(
             "SELECT * FROM ai_inbox_emails WHERE uid = ? AND folder = ? AND $owner",
             (string) $item['source_uid'],
             $item['source_folder'] ?: 'INBOX'
-        )) ?: $this->example_at((string) $item['source_uid'], $item['source_folder'] ?: 'INBOX');
+        ));
+        if ($email) {
+            return $email;
+        }
+        // Tracked before the worker checked it, which it may have done since
+        $example = $this->example_at((string) $item['source_uid'], $item['source_folder'] ?: 'INBOX');
+        return $example ? $this->checked_email($example) ?: $example : null;
     }
 
     /**
@@ -557,17 +567,28 @@ class ai_inbox extends rcube_plugin
             'user_decision' => null,
         ];
 
-        $db = $rcube->get_dbh();
+        $email = ($this->checked_email($email) ?: []) + $email;
+        $email['here'] = [(string) $uid, $folder];
+        return $email;
+    }
+
+    /**
+     * The row of an email known by its UID, folder, Message-ID, sender and
+     * subject, even if the worker checked it in another folder.
+     */
+    private function checked_email($email)
+    {
+        $db = rcube::get_instance()->get_dbh();
         $where = 'uid = ? AND folder = ?';
-        $values = [$email['uid'], $folder];
-        if ($message_id !== '' && in_array('message_id', $db->list_cols('ai_inbox_emails'), true)) {
+        $values = [$email['uid'], $email['folder']];
+        if ($email['message_id'] !== '' && in_array('message_id', $db->list_cols('ai_inbox_emails'), true)) {
             $where = "($where) OR message_id = ?"; // it may have been moved since
-            $values[] = $message_id;
+            $values[] = $email['message_id'];
         }
         $result = $db->query("SELECT * FROM ai_inbox_emails WHERE ($where) AND " . $this->owner_condition($db) . ' ORDER BY id', $values);
         $found = null;
         while ($result && ($row = $db->fetch_assoc($result))) {
-            $here = (string) $row['uid'] === $email['uid'] && $row['folder'] === $folder;
+            $here = (string) $row['uid'] === $email['uid'] && $row['folder'] === $email['folder'];
             // Different emails can have the same Message-ID
             if (!$here && ($this->address($row['sender']) !== $this->address($email['sender'])
                 || $this->squash($row['subject']) !== $this->squash($email['subject']))) {
@@ -578,9 +599,7 @@ class ai_inbox extends rcube_plugin
                 $found = $row;
             }
         }
-        $email = ($found ?: []) + $email;
-        $email['here'] = [(string) $uid, $folder];
-        return $email;
+        return $found;
     }
 
     /** The latest item made from this email, wherever it was at the time */
@@ -695,9 +714,17 @@ class ai_inbox extends rcube_plugin
 
     private function is_example($example, $email)
     {
-        return $example['message_id'] !== '' && $email['message_id'] !== ''
-            ? $example['message_id'] === $email['message_id']
-            : [$example['uid'], $example['folder']] === $email['here'];
+        $same_id = null; // unknown
+        if ($example['message_id'] !== '' && trim($email['message_id'] ?? '') !== '') {
+            $same_id = $example['message_id'] === trim($email['message_id']);
+        }
+        $place = [$example['uid'], $example['folder']];
+        if ($same_id !== false && ($place === [(string) $email['uid'], $email['folder']] || $place === ($email['here'] ?? null))) {
+            return true;
+        }
+        // Different emails can have the same Message-ID
+        return $same_id && $this->address($example['sender']) === $this->address($email['sender'])
+            && $this->squash($example['subject']) === $this->squash($email['subject']);
     }
 
     /** @return array|null Like a row of ai_inbox_emails, without 'id' */
@@ -712,15 +739,19 @@ class ai_inbox extends rcube_plugin
     }
 
     /**
-     * Save a decision about an email without a row. It can't be given one: the
-     * worker continues after the latest one in a folder, and would miss any
-     * emails before it.
+     * Save a decision about an email without a row, or null to forget it. The
+     * email can't be given a row: the worker continues after the latest one in
+     * a folder, and would miss any emails before it.
      */
     private function set_example($email, $decision)
     {
-        $examples = array_filter($this->examples(), function ($example) use ($email) {
+        $saved = $this->examples();
+        $examples = array_filter($saved, function ($example) use ($email) {
             return !$this->is_example($example, $email);
         });
+        if (!$decision && count($examples) === count($saved)) {
+            return true; // nothing to change
+        }
         if ($decision) {
             array_unshift($examples, [
                 'decision' => $decision,

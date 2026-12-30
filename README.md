@@ -139,7 +139,7 @@ It also saves six values in each user's Roundcube preferences (`users.preference
 - `ai_inbox_snoozed`: snoozed items and their dates. Their `status` stays `active`, so a worker can still update or complete them.
 - `ai_inbox_cleared`: the highest `id` in `ai_inbox_emails` that the user has cleared from Skipped emails. A worker can ignore it, but new rows must get higher IDs.
 - `ai_inbox_hide_skipped`: whether the user hides the Skipped emails list. Of no use to a worker.
-- `ai_inbox_examples`: the user's latest decisions (up to 30, newest first) about emails that have no row in `ai_inbox_emails`. Each has `decision` (`track` or `skip`), `sender`, `subject`, `message_id` (may be empty), `uid` and `folder`. A worker should give them to the LLM as examples, like the rows with a `user_decision`.
+- `ai_inbox_examples`: the user's latest decisions (up to 30, newest first) about emails that have no row in `ai_inbox_emails`. Each has `decision` (`track` or `skip`), `sender`, `subject`, `message_id` (may be empty), `uid` and `folder`. A worker should give them to the LLM as examples, like the rows with a `user_decision`. If the user decides again once the email has a row, the plugin removes the entry and only changes the row.
 - `ai_inbox_settings`: an array with what is set under [Preferences](#preferences). A missing key means the user hasn't chosen, so the worker's own default applies.
 
 | Key in `ai_inbox_settings` | Value |
