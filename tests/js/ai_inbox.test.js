@@ -610,3 +610,105 @@ test('clearing the skipped emails closes their list, and undo opens it again', (
   assert.equal(w.doc.activeElement, w.q('[data-status="cleared"]'));
   assert.equal(refreshed(list(false))._ai_inbox_skipped, 1);
 });
+
+const panel = (rule = '') => `${rule}
+  <label><input type="radio" name="choice" value="track" checked>Track</label><label><input type="radio" name="choice" value="skip">Skip</label>
+  <label><input type="radio" name="how" value="llm" checked>LLM</label><label><input type="radio" name="how" value="words">Words</label>
+  <input type="text" name="words" value="Disk full"><label><input type="radio" name="how" value="sender">Sender</label>
+  <p class="ai-inbox-panel-count"></p>`;
+
+// Opens the window from the toolbar. jQuery UI isn't part of these tests.
+function openPanel(w) {
+  const dialogs = [];
+  w.rcmail.simple_dialog = (content, title, save, options) => {
+    w.doc.body.appendChild(content);
+    const dialog = { content, title, save, open: true, dialog: () => { dialog.open = false; content.remove(); options.close.call(content); } };
+    dialogs.push(dialog);
+    return dialog;
+  };
+  w.rcmail.command('plugin.ai_inbox.email');
+  return dialogs;
+}
+
+test('the toolbar button follows the selection and opens the panel', (t) => {
+  const w = setup(t);
+  w.rcmail.triggerEvent('init', {});
+  w.rcmail.command('plugin.ai_inbox.email');
+  assert.equal(w.requests.length, 0);
+  w.list.select('6');
+  const dialogs = openPanel(w);
+  let request = w.requests.pop();
+  assert.match(request.url, /_action=plugin\.ai_inbox\.email/);
+  assert.deepEqual([request.data._uid, request.data._mbox, request.data._status], ['6', 'INBOX', 'show']);
+  w.reply('plugin.ai_inbox_email', { title: 'AI Inbox', html: panel('<button data-do="unrule" data-rule="a | b">Remove</button>') }, request);
+  assert.equal(dialogs.length, 1);
+  assert.equal(w.doc.activeElement.value, 'track');
+
+  w.mouse(w.q('[data-do]'), 'click');
+  request = w.requests.pop();
+  assert.deepEqual([request.data._status, request.data._rule, request.data._uid], ['unrule', 'a | b', '6']);
+  w.reply('plugin.ai_inbox_email', { title: 'AI Inbox', html: panel() }, request);
+  assert.equal(dialogs.length, 1);
+  assert.equal(w.q('[data-do]'), null);
+
+  assert.equal(dialogs[0].save(), false);
+  request = w.requests.pop();
+  assert.deepEqual([request.data._status, request.data._how], ['track', 'llm']);
+  w.reply('plugin.ai_inbox_decided', [], request);
+  assert.equal(dialogs[0].open, false);
+  assert.match(w.requests.pop().url, /plugin\.ai_inbox\.refresh/); // shows the new item
+
+  // Can be opened again
+  w.rcmail.command('plugin.ai_inbox.email');
+  w.reply('plugin.ai_inbox_email', { title: 'AI Inbox', html: panel() });
+  assert.equal(dialogs.length, 2);
+});
+
+test('the panel says how many emails a rule matches', async (t) => {
+  const w = setup(t);
+  w.rcmail.triggerEvent('init', {});
+  w.list.select('5');
+  openPanel(w);
+  w.reply('plugin.ai_inbox_email', { title: 'AI Inbox', html: panel() });
+  const { Event } = w.doc.defaultView;
+  const words = w.q('[name="words"]');
+  const wait = () => new Promise((done) => setTimeout(done, 350));
+  words.value = 'Disk ';
+  words.dispatchEvent(new Event('input', { bubbles: true }));
+  words.value = ' Disk  full';
+  words.dispatchEvent(new Event('input', { bubbles: true }));
+  assert.ok(w.q('[value="words"]').checked);
+  await wait();
+  assert.equal(w.requests.length, 1);
+  const request = w.requests.pop();
+  assert.deepEqual([request.data._status, request.data._how, request.data._words], ['count', 'words', ' Disk  full']);
+  w.reply('plugin.ai_inbox_counted', { how: 'words', words: 'Disk full', text: 'Matches 2' }, request);
+  assert.equal(w.q('.ai-inbox-panel-count').textContent, 'Matches 2');
+
+  w.q('[value="sender"]').checked = true;
+  w.q('[value="sender"]').dispatchEvent(new Event('change', { bubbles: true }));
+  assert.equal(w.q('.ai-inbox-panel-count').textContent, '');
+  w.reply('plugin.ai_inbox_counted', { how: 'words', words: 'Disk full', text: 'Matches 2' }, request); // late
+  assert.equal(w.q('.ai-inbox-panel-count').textContent, '');
+  w.q('[value="llm"]').checked = true;
+  w.q('[value="llm"]').dispatchEvent(new Event('change', { bubbles: true }));
+  await wait();
+  assert.equal(w.requests.length, 0);
+});
+
+test('the toolbar button works for an email that is not in the list, and on its own page', (t) => {
+  let w = setup(t);
+  w.rcmail.triggerEvent('init', {});
+  w.clickItem();
+  w.located(3, 'Archive');
+  openPanel(w);
+  let { data } = w.requests.pop();
+  assert.deepEqual([data._uid, data._mbox], ['3', 'Archive']);
+
+  w = setup(t, { env: { uid: '5', action: 'show' } });
+  w.widget.remove();
+  w.rcmail.triggerEvent('init', {});
+  openPanel(w);
+  ({ data } = w.requests.pop());
+  assert.deepEqual([data._uid, data._mbox], ['5', 'INBOX']);
+});

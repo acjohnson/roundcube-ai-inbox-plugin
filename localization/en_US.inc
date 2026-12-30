@@ -1,7 +1,7 @@
 <?php
 
 // To add a language, copy this file (for example to de_DE.inc) and translate
-// the texts on the right. Keep $n, $date and $sender. Missing texts stay in English.
+// the texts on the right. Keep $n, $date, $days, $rule and $sender. Missing texts stay in English.
 
 $labels = [];
 $labels['title'] = 'AI Inbox';
@@ -50,6 +50,32 @@ $labels['minutesago'] = '$nm ago';
 $labels['hoursago'] = '$nh ago';
 $labels['daysago'] = '$nd ago';
 
+// Toolbar button and its window
+$labels['emailbutton'] = 'Track or skip emails like this one';
+$labels['historylisted'] = 'This email is on your list.';
+$labels['historydone'] = 'This email was on your list and is done.';
+$labels['historytrack'] = 'Tracked';
+$labels['historyskip'] = 'Skipped';
+$labels['historyreview'] = 'Needs review';
+$labels['historychecked'] = 'Checked, but no decision was saved';
+$labels['historyyoutrack'] = 'You chose to track this email.';
+$labels['historyyouskip'] = 'You chose to skip this email.';
+$labels['historynone'] = 'Not checked. It may be too new, or from before this folder was watched.';
+$labels['historyunwatched'] = 'Not checked, because this folder is not watched.';
+$labels['watchfolder'] = 'Watch this folder';
+$labels['matchesalways'] = 'Matches your Always track rule: $rule';
+$labels['matchesnever'] = 'Matches your Never track rule: $rule';
+$labels['removerule'] = 'Remove rule';
+$labels['choicelegend'] = 'This email and similar ones';
+$labels['choicetrack'] = 'Track';
+$labels['choiceskip'] = 'Skip';
+$labels['similarlegend'] = 'What is similar?';
+$labels['similarllm'] = 'Let the LLM judge';
+$labels['similarwords'] = 'Always if from $sender with this in the subject:';
+$labels['similarwordslabel'] = 'Text in the subject';
+$labels['similarsender'] = 'Always if from $sender';
+$labels['rulecount'] = 'Matches $n of the emails checked in the last $days days';
+
 // Settings > Preferences > AI Inbox
 $labels['watchedfolders'] = 'Folders to watch';
 $labels['foldershelp'] = 'Emails in other folders are never checked. If a filter moves emails to a folder, select that folder too.';
@@ -85,4 +111,11 @@ $messages['runsfailed'] = 'Could not check the last update';
 $messages['lastrunfailed'] = 'Last update failed. Items may be out of date.';
 $messages['updatefailed'] = 'Could not update the action item';
 $messages['clearfailed'] = 'Could not clear the list';
+$messages['savedtrack'] = 'Tracked.';
+$messages['savedskip'] = 'Skipped.';
+$messages['savedexample'] = 'The LLM will take it as an example.';
+$messages['savedrule'] = 'Your rule was saved.';
+$messages['wordsmissing'] = 'The subject of this email does not contain this text';
+$messages['rulefirst'] = 'Remove this rule first, or it would still apply: $rule';
+$messages['rulesfull'] = 'There are too many rules. Remove some in the preferences first.';
 $messages['emailnotfound'] = 'Could not find this email. It may have been deleted.';
