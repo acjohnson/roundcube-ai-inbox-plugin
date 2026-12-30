@@ -878,6 +878,41 @@ class AiInboxTest extends TestCase
         $this->assertSame(range(32, 3), array_map('intval', array_column($this->examples(), 'uid')));
     }
 
+    /** @dataProvider places */
+    public function test_a_new_choice_replaces_the_example_once_the_email_is_checked($uid, $folder, $with_id)
+    {
+        $this->addTriage();
+        if ($with_id) {
+            $this->exec('ALTER TABLE ai_inbox_emails ADD COLUMN message_id TEXT');
+        }
+        $this->mail(['Alerts' => [101 => $this->alert(), 102 => $this->alert(['subject' => 'Other'])], 'Later' => [9 => $this->alert()]]);
+        $row = ['uid' => $uid, 'folder' => $folder, 'subject' => '[FIRING:1] Disk full on db-01', 'decision' => 'track', 'user_decision' => 'track'];
+        $at = ['_uid' => $uid, '_mbox' => $folder, '_how' => 'llm'];
+
+        // From the toolbar
+        $this->panel('track', ['_uid' => '102', '_how' => 'llm']); // an unrelated one with the same Message-ID
+        $this->panel('track', ['_how' => 'llm']);
+        $this->assertCount(2, $this->examples());
+        $this->triaged(1, $row + ($with_id ? ['message_id' => '<a@b>'] : []));
+        $this->panel('skip', $at);
+        $this->assertSame('skip', $this->decision(1));
+        $this->assertSame(['102'], array_column($this->examples(), 'uid'));
+
+        // From the list
+        $this->exec('DELETE FROM ai_inbox_emails');
+        $this->exec('DELETE FROM ai_inbox_items');
+        $this->panel('track', ['_how' => 'llm']);
+        $this->triaged(1, $row + ($with_id ? ['message_id' => '<a@b>'] : []));
+        $this->decideOn($this->db->fetch_assoc($this->db->query('SELECT id FROM ai_inbox_items'))['id'], 'unlike');
+        $this->assertSame('skip', $this->decision(1));
+        $this->assertSame(['102'], array_column($this->examples(), 'uid'));
+    }
+
+    public function places()
+    {
+        return ['same place' => ['101', 'Alerts', true], 'no Message-ID' => ['101', 'Alerts', false], 'moved before the check' => ['9', 'Later', true]];
+    }
+
     public function test_an_email_moved_since_it_was_checked_is_recognized()
     {
         $this->addTriage();
