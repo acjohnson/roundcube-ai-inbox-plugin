@@ -322,3 +322,58 @@ html.dark-mode .ai-inbox-high {
   text-decoration: line-through;
   opacity: 0.6;
 }
+
+/* Toolbar button, also copied by the contextmenu plugin. The inbox icon of
+   Elastic's own font. */
+a.button.ai-inbox-email::before {
+  content: "\f01c";
+}
+
+/* The window it opens */
+.ai-inbox-panel-subject {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ai-inbox-panel p {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.ai-inbox-panel fieldset {
+  margin: 14px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.ai-inbox-panel legend {
+  margin: 0 0 4px;
+  font-size: inherit;
+  font-weight: 600;
+}
+
+.ai-inbox-panel label {
+  display: block;
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.ai-inbox-panel input[type="text"] {
+  box-sizing: border-box;
+  width: calc(100% - 22px);
+  margin: 0 0 4px 22px;
+}
+
+.ai-inbox-panel button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.ai-inbox-panel .ai-inbox-panel-count {
+  min-height: 1.4em;
+  font-style: italic;
+}

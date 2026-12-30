@@ -9,7 +9,8 @@
   // Toolbar commands for an email that isn't in the list. Roundcube asks
   // get_single_uid() which email some of them are for. The others only know the
   // list selection, so initToolbar() handles those.
-  var COMMANDS = ['open', 'edit', 'viewsource', 'download', 'print', 'mark', 'copy', 'move', 'delete'];
+  var PANEL = 'plugin.ai_inbox.email';
+  var COMMANDS = [PANEL, 'open', 'edit', 'viewsource', 'download', 'print', 'mark', 'copy', 'move', 'delete'];
   var ANSWER_COMMANDS = ['reply', 'reply-all', 'forward', 'forward-inline', 'forward-attachment', 'bounce'];
 
   // Email shown in the preview pane without being selected in the list, in the
@@ -198,6 +199,8 @@
       if (/^(e|skipped$)/.test(data.id)) reload();
     });
 
+    rcmail.addEventListener('plugin.ai_inbox_decided', reload);
+
     widget.addEventListener('click', function (e) {
       var button = e.target.closest('.ai-inbox-action[data-status]');
       var more = e.target.closest('.ai-inbox-more');
@@ -242,6 +245,91 @@
         var opener = widget.querySelector('[data-show="' + shown + '"]');
         if (opener) opener.focus();
       }
+    });
+  }
+
+  // The toolbar button, also in the context menu, and the window it opens
+  function initPanel() {
+    var content = null; // of the window, while it is open
+    var dialog;
+    var email; // what it is about
+    var timer;
+
+    rcmail.register_command(PANEL, function () {
+      var uid = rcmail.get_single_uid();
+      if (!uid) return;
+      email = rcmail.params_from_uid(uid);
+      post({ _status: 'show' }, true);
+    }, !!rcmail.env.uid);
+    // Roundcube turns these on and off along with the selection
+    if (rcmail.env.message_commands) rcmail.env.message_commands.push(PANEL);
+
+    function post(data, wait) {
+      data._uid = email._uid;
+      data._mbox = email._mbox;
+      rcmail.http_post(PANEL, data, wait ? rcmail.display_message('', 'loading') : null);
+    }
+
+    function value(name) {
+      return content.querySelector('[name="' + name + '"]:checked').value;
+    }
+    function words() {
+      var input = content.querySelector('[name="words"]');
+      return input ? input.value : '';
+    }
+
+    // Say how many emails a rule matches, before it is saved
+    function count() {
+      clearTimeout(timer);
+      content.querySelector('.ai-inbox-panel-count').textContent = '';
+      if (value('how') === 'llm') return;
+      timer = setTimeout(function () {
+        if (content) post({ _status: 'count', _how: value('how'), _words: words() });
+      }, 300);
+    }
+    rcmail.addEventListener('plugin.ai_inbox_counted', function (data) {
+      // Ignore an answer about something else than what is there now
+      if (!content || data.how !== value('how') || data.words !== words().replace(/\s+/g, ' ').trim()) return;
+      content.querySelector('.ai-inbox-panel-count').textContent = data.text;
+    });
+
+    function save() {
+      post({ _status: value('choice'), _how: value('how'), _words: words() }, true);
+      return false; // stay open until the server has confirmed it
+    }
+
+    rcmail.addEventListener('plugin.ai_inbox_email', function (data) {
+      if (content) { // after a change to a folder or rule
+        content.innerHTML = data.html;
+        return;
+      }
+      content = document.createElement('div');
+      content.className = 'ai-inbox-panel';
+      content.innerHTML = data.html;
+      content.addEventListener('click', function (e) {
+        var button = e.target.closest('[data-do]');
+        if (button) post({ _status: button.getAttribute('data-do'), _rule: button.getAttribute('data-rule') || '' }, true);
+      });
+      content.addEventListener('change', function (e) {
+        if (e.target.name === 'how') count();
+      });
+      content.addEventListener('input', function (e) {
+        if (e.target.name !== 'words') return;
+        content.querySelector('[name="how"][value="words"]').checked = true;
+        count();
+      });
+      dialog = rcmail.simple_dialog(content, data.title, save, {
+        close: function () {
+          window.jQuery(this).remove();
+          content = null;
+        }
+      });
+      // Not on "Remove rule", where the window would put it
+      content.querySelector('[name="choice"]:checked').focus();
+    });
+
+    rcmail.addEventListener('plugin.ai_inbox_decided', function () {
+      if (content) dialog.dialog('close');
     });
   }
 
@@ -390,6 +478,9 @@
       rcmail.http_post('plugin.ai_inbox.locate', { _id: requested }, rcmail.display_message('', 'loading'));
     });
   }
+
+  // Once Roundcube is ready, which is when it has set its commands
+  if (typeof rcmail !== 'undefined') rcmail.addEventListener('init', initPanel);
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);

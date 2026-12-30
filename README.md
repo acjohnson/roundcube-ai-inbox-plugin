@@ -21,6 +21,7 @@ The plugin only displays the items. A separate worker finds them:
 - **Review unsure emails:** when the LLM can't decide about an email, it appears under **Needs review**. Click **Track** to add it to your items or **Skip** to leave it out. You can then apply the same choice to everything from that sender.
 - **Check what was skipped:** **Skipped emails** at the end lists the last 14 days, each with the LLM's reason. **Track** adds one to your items. This is a log, so you don't have to go through it. **Clear list** hides what is there so far, so that you only see what is skipped from then on. No email is deleted.
 - **Teach the LLM:** after **Dismiss**, click **Skip similar emails** if the item shouldn't have been there. The worker gives the LLM your decisions as examples.
+- **Track an email it missed:** select or open the email and click **AI Inbox** in the toolbar. This shows whether the email was checked and why it was skipped. Choose **Track** or **Skip**, and what else that is for: whatever the LLM finds similar, emails from this sender with certain words in the subject, or everything from this sender. For the last two, you see how many recent emails match before you save the rule. If the [contextmenu](https://github.com/johndoh/roundcube-contextmenu) plugin is installed, **AI Inbox** is also there when you right-click an email in the list.
 - **Resize or collapse:** drag the top edge to change the height, or click the header to collapse the widget. Your browser remembers both.
 - **Use the keyboard:** reach everything with Tab. Enter opens an email or collapses the widget, and the up and down arrows change the height when the top edge is focused.
 - **See new items:** the list updates whenever Roundcube checks for new mail, or when you click its Refresh button. How often it checks is set under Settings > Preferences > User Interface. The header shows when the worker last ran, such as "2h ago".
@@ -75,7 +76,7 @@ Rules always apply, while the LLM usually follows instructions. For example:
 | Never track | `github.com \| dependabot` | Skips emails with `github.com` in the sender and `dependabot` in the subject |
 | Instructions for the LLM | `Skip stock price alerts unless an order failed.` | Guides the LLM on emails that no rule matches |
 
-Changes to what is tracked apply to emails the worker checks from then on. This section, Needs review and Skipped emails appear once the worker saves its [decisions](#ai_inbox_emails). With an older worker, the rest of the widget works as before.
+Changes to what is tracked apply to emails the worker checks from then on. This section, the AI Inbox toolbar button, Needs review and Skipped emails appear once the worker saves its [decisions](#ai_inbox_emails). With an older worker, the rest of the widget works as before.
 
 ## Configuration
 
@@ -132,12 +133,13 @@ If the widget doesn't appear at all, check these:
 
 The worker creates and fills these tables, in the same database as Roundcube. The plugin uses the columns listed here. It changes `status` and `user_decision`, and adds an item when the user tracks an email.
 
-It also saves five values in each user's Roundcube preferences (`users.preferences`):
+It also saves six values in each user's Roundcube preferences (`users.preferences`):
 
 - `ai_inbox_timezone`: the user's current timezone, so that a worker can use it.
 - `ai_inbox_snoozed`: snoozed items and their dates. Their `status` stays `active`, so a worker can still update or complete them.
 - `ai_inbox_cleared`: the highest `id` in `ai_inbox_emails` that the user has cleared from Skipped emails. A worker can ignore it, but new rows must get higher IDs.
 - `ai_inbox_hide_skipped`: whether the user hides the Skipped emails list. Of no use to a worker.
+- `ai_inbox_examples`: the user's latest decisions (up to 30, newest first) about emails that have no row in `ai_inbox_emails`. Each has `decision` (`track` or `skip`), `sender`, `subject`, `message_id` (may be empty), `uid` and `folder`. A worker should give them to the LLM as examples, like the rows with a `user_decision`.
 - `ai_inbox_settings`: an array with what is set under [Preferences](#preferences). A missing key means the user hasn't chosen, so the worker's own default applies.
 
 | Key in `ai_inbox_settings` | Value |

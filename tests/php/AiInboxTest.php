@@ -757,6 +757,208 @@ class AiInboxTest extends TestCase
         $this->assertStringContainsString('>Skipped emails (1)</button>', $this->render());
     }
 
+    // --- One email, from the toolbar
+
+    private function panel($status, array $params = [])
+    {
+        $sent = $this->request('email_panel', $params + ['_uid' => '101', '_mbox' => 'Alerts', '_status' => $status]);
+        $this->login(self::ALICE, 'alice@example.com'); // read the saved preferences
+        $this->assertSame(['send'], array_pop($sent));
+        if ($status === 'count') {
+            return $sent[0][1]['text'];
+        }
+        return $sent[0][0] === 'plugin.ai_inbox_email' ? $sent[0][1]['html'] : $sent[0][0];
+    }
+
+    private function alert(array $headers = [])
+    {
+        return $headers + ['subject' => '[FIRING:1] Disk full on db-01', 'from' => 'Grafana <Alerts@example.com>', 'messageID' => '<a@b>'];
+    }
+
+    private function items()
+    {
+        $items = [];
+        $result = $this->db->query('SELECT status, source_uid, source_folder, title FROM ai_inbox_items ORDER BY id');
+        while ($row = $this->db->fetch_assoc($result)) {
+            $items[] = implode(' ', $row);
+        }
+        return $items;
+    }
+
+    private function examples()
+    {
+        return rcube::get_instance()->user->get_prefs()['ai_inbox_examples'] ?? [];
+    }
+
+    public function test_the_panel_tells_what_happened_to_an_email()
+    {
+        $this->addTriage();
+        $this->mail(['INBOX' => [], 'Alerts' => [101 => $this->alert()]]);
+        $this->triaged(1, ['subject' => '[FIRING:1] Disk full on db-01', 'decision' => 'skip', 'reason' => 'Only a <test>']);
+        $html = $this->panel('show');
+        $this->assertStringContainsString('Skipped: Only a &lt;test&gt;', $html);
+        $this->assertStringContainsString('[FIRING:1] Disk full on db-01', $html);
+        $this->assertStringContainsString('Always if from alerts@example.com', $html);
+        $this->assertMatchesRegularExpression('/value="llm"[^>]*checked/', $html);
+        $this->assertStringContainsString('value="Disk full on"', $html);
+        $this->assertStringNotContainsString('data-do', $html);
+
+        $this->item(['source_uid' => '101', 'source_folder' => 'Alerts']);
+        $this->assertStringContainsString('is on your list', $this->panel('show'));
+        $this->exec("UPDATE ai_inbox_items SET status = 'completed'");
+        $this->assertStringContainsString('is done', $this->panel('show'));
+
+        $this->assertSame('error', $this->panel('show', ['_uid' => '102']));
+        $this->assertSame('error', $this->panel('track', ['_uid' => '102']));
+        $this->configure('bob@example.com');
+        $this->assertSame('error', $this->panel('show'));
+    }
+
+    public function test_an_email_can_be_tracked_or_skipped_as_an_example()
+    {
+        $this->addTriage();
+        $this->mail(['Alerts' => [101 => $this->alert()]]);
+        $this->triaged(1, ['decision' => 'skip']);
+        $this->assertSame('plugin.ai_inbox_decided', $this->panel('track', ['_how' => 'llm']));
+        $this->assertSame('track', $this->decision(1));
+        $this->assertSame(['active 101 Alerts Mail 1'], $this->items());
+        $this->assertNull($this->settings());
+        $this->assertSame([], $this->examples());
+
+        $this->panel('skip', ['_how' => 'llm']);
+        $this->assertSame('skip', $this->decision(1));
+        $this->assertSame(['cancelled 101 Alerts Mail 1'], $this->items());
+        $this->assertStringContainsString('You chose to skip', $this->panel('show'));
+        $this->panel('track', ['_how' => 'llm']);
+        $this->assertSame(['active 101 Alerts Mail 1'], $this->items());
+
+        // Done stays done
+        $this->exec("UPDATE ai_inbox_items SET status = 'completed'");
+        $this->panel('track', ['_how' => 'llm']);
+        $this->assertSame(['completed 101 Alerts Mail 1'], $this->items());
+    }
+
+    public function test_an_email_the_worker_has_not_checked_gets_no_row()
+    {
+        $this->addTriage();
+        $this->triaged(1, ['uid' => '7', 'folder' => 'INBOX']);
+        $this->mail(['INBOX' => [], 'Alerts' => [101 => $this->alert(), 102 => $this->alert(['messageID' => '<c@d>'])], 'Later' => []]);
+        $this->assertStringContainsString('not watched.', $this->panel('show'));
+        $this->assertStringContainsString('data-do="watch"', $this->panel('show'));
+        $html = $this->panel('watch');
+        $this->assertSame(['INBOX', 'Alerts'], $this->settings()['folders']);
+        $this->assertStringNotContainsString('data-do="watch"', $html);
+        $this->assertStringContainsString('Not checked. It', $html);
+
+        $this->panel('track', ['_how' => 'llm']);
+        $this->assertSame(['active 101 Alerts [FIRING:1] Disk full on db-01'], $this->items());
+        $this->assertSame([['decision' => 'track', 'sender' => 'Grafana <Alerts@example.com>', 'subject' => '[FIRING:1] Disk full on db-01',
+            'message_id' => '<a@b>', 'uid' => '101', 'folder' => 'Alerts']], $this->examples());
+        $this->assertSame('1', (string) $this->db->fetch_assoc($this->db->query('SELECT COUNT(*) AS n FROM ai_inbox_emails'))['n']);
+
+        // Its item can be opened after a move, and dismissed with "Skip similar"
+        $this->mail(['Alerts' => [], 'Later' => [9 => $this->alert()]]);
+        $this->assertSame([9, 'Later'], $this->locate(1));
+        $this->decideOn(1, 'unlike');
+        $this->assertSame(['skip'], array_column($this->examples(), 'decision'));
+        $this->assertSame(['cancelled 101 Alerts [FIRING:1] Disk full on db-01'], $this->items());
+        $this->assertStringContainsString('You chose to skip', $this->panel('show', ['_uid' => '9', '_mbox' => 'Later']));
+        $this->decideOn(1, 'active');
+        $this->assertSame([], $this->examples());
+
+        // The latest 30 are kept, one for each email
+        $mail = [];
+        for ($i = 1; $i <= 32; $i++) {
+            $mail[$i] = $this->alert(['messageID' => "<$i>"]);
+        }
+        $this->mail(['Alerts' => $mail]);
+        foreach (array_merge(array_keys($mail), [32]) as $uid) {
+            $this->panel('skip', ['_uid' => (string) $uid, '_how' => 'llm']);
+        }
+        $this->assertSame(range(32, 3), array_map('intval', array_column($this->examples(), 'uid')));
+    }
+
+    public function test_an_email_moved_since_it_was_checked_is_recognized()
+    {
+        $this->addTriage();
+        $this->exec('ALTER TABLE ai_inbox_emails ADD COLUMN message_id TEXT');
+        $subject = '[FIRING:1] Disk full on db-01';
+        $this->triaged(1, ['message_id' => '<a@b>', 'subject' => 'Another one with the same ID', 'reason' => 'Wrong']);
+        $this->triaged(2, ['message_id' => '<a@b>', 'subject' => $subject, 'decision' => 'skip', 'reason' => 'Right', 'folder' => 'INBOX']);
+        $this->triaged(3, ['message_id' => '<a@b>', 'subject' => $subject, 'decision' => 'duplicate', 'uid' => '9', 'folder' => 'Later']);
+        $this->triaged(4, ['message_id' => '<a@b>', 'subject' => $subject, 'reason' => 'Bob', 'user_id' => self::BOB]);
+        $this->mail(['Later' => [9 => $this->alert()]]);
+        $at = ['_uid' => '9', '_mbox' => 'Later', '_how' => 'llm'];
+        $this->assertStringContainsString('Skipped: Right', $this->panel('show', $at));
+        $this->panel('track', $at);
+        $this->assertSame('track', $this->decision(2));
+        $this->assertNull($this->decision(3));
+        $this->assertSame(["active 102 INBOX $subject"], $this->items());
+    }
+
+    public function test_rules_for_similar_emails()
+    {
+        $this->addTriage();
+        $this->mail(['Alerts' => [101 => $this->alert()]]);
+        $this->triaged(1, ['subject' => '[FIRING:1] Disk full on db-01', 'decision' => 'skip']);
+        $this->triaged(2, ['subject' => 'DISK FULL on db-02']);
+        $this->triaged(3, ['subject' => 'CPU']);
+        $this->triaged(4, ['subject' => 'Disk full', 'sender' => 'x@example.com']);
+        $this->triaged(5, ['subject' => 'Disk full', 'decision' => 'duplicate']);
+        $this->triaged(6, ['subject' => 'Disk full', 'processed_at' => '2020-01-01 00:00:00']);
+        $this->assertSame('Matches 2 of the emails checked in the last 14 days', $this->panel('count', ['_how' => 'words', '_words' => ' disk  full ']));
+        $this->assertSame('Matches 3 of the emails checked in the last 14 days', $this->panel('count', ['_how' => 'sender']));
+        $this->assertSame('', $this->panel('count', ['_how' => 'llm']));
+        foreach (['', 'disc full'] as $words) {
+            $this->assertStringContainsString('does not contain', $this->panel('count', ['_how' => 'words', '_words' => $words]));
+            $this->assertSame('error', $this->panel('track', ['_how' => 'words', '_words' => $words]));
+        }
+        $this->assertSame([], $this->items());
+
+        $this->panel('track', ['_how' => 'words', '_words' => 'Disk full']);
+        $this->assertSame(['alerts@example.com | Disk full'], $this->settings()['always']);
+        $this->assertSame('track', $this->decision(1));
+        $html = $this->panel('show');
+        $this->assertStringContainsString('Always track rule: alerts@example.com | Disk full', $html);
+
+        // It would win over these
+        $this->assertSame('error', $this->panel('skip', ['_how' => 'llm']));
+        $this->assertSame('error', $this->panel('skip', ['_how' => 'sender']));
+        $this->assertSame('track', $this->decision(1));
+        // The same one just changes sides
+        $this->panel('skip', ['_how' => 'words', '_words' => 'disk full']);
+        $this->assertSame([[], ['alerts@example.com | disk full']], [$this->settings()['always'], $this->settings()['never']]);
+        $this->assertSame('error', $this->panel('track', ['_how' => 'llm']));
+        $html = $this->panel('unrule', ['_rule' => 'alerts@example.com | disk full']);
+        $this->assertSame([], $this->settings()['never']);
+        $this->assertStringNotContainsString('rule:', $html);
+
+        rcube::get_instance()->user->save_prefs(['ai_inbox_settings' => ['always' => array_map('strval', range(1001, 1200))]], true);
+        $this->assertSame('error', $this->panel('track', ['_how' => 'sender']));
+        $this->assertCount(200, $this->settings()['always']);
+    }
+
+    /** @dataProvider subjects */
+    public function test_suggested_words($subject, $words)
+    {
+        $this->addTriage();
+        $this->mail(['Alerts' => [101 => $this->alert(['subject' => $subject])]]);
+        $html = $this->panel('show');
+        $this->assertSame(1, preg_match('/<input name="words"[^>]*>/', $html, $m));
+        $this->assertSame($words, preg_match('/value="([^"]*)"/', $m[0], $value) ? $value[1] : '');
+    }
+
+    public function subjects()
+    {
+        return [
+            ['Re: Invoice 2026-114 is overdue', 'is overdue'],
+            ['[acme/app] Run failed: CI - main (abc123)', 'Run failed'],
+            ['=?UTF-8?Q?B=C3=BCro_schlie=C3=9Ft?=', 'Büro schließt'],
+            ['1234', ''],
+            ['', ''],
+        ];
+    }
+
     // --- Languages
 
     public function test_texts_can_be_translated_and_are_escaped()

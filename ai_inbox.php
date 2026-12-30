@@ -23,6 +23,12 @@ class ai_inbox extends rcube_plugin
     // Days for which skipped emails are listed
     const SKIPPED_DAYS = 14;
 
+    // Decisions about emails that have no row yet, kept in the preferences
+    const EXAMPLES = 30;
+
+    // Always track and Never track rules of each kind
+    const RULES = 200;
+
     // Choices in the preferences, default first. The worker reads the same names.
     const CHOICES = [
         'alerts' => ['all', 'warning', 'critical', 'none'],
@@ -49,15 +55,35 @@ class ai_inbox extends rcube_plugin
 
         $this->register_action('plugin.ai_inbox.update', [$this, 'update_item']);
         $this->register_action('plugin.ai_inbox.locate', [$this, 'locate_item']);
+        $this->register_action('plugin.ai_inbox.email', [$this, 'email_panel']);
         $this->register_action('plugin.ai_inbox.refresh', [$this, 'refresh_items']);
         // Roundcube's regular check for new mail, and its Refresh button
         $this->add_hook('refresh', [$this, 'refresh']);
         $this->add_hook('render_page', [$this, 'render_page']);
 
-        // Only the page with the message list has the widget
-        if (in_array((string) rcube::get_instance()->action, ['', 'index'], true) && $this->widget_allowed()) {
-            $this->include_stylesheet('styles/ai_inbox.css');
-            $this->include_script('scripts/ai_inbox.js');
+        // Only the page with the message list has the widget. An email's own page
+        // has just the toolbar button.
+        $action = (string) rcube::get_instance()->action;
+        $has_list = in_array($action, ['', 'index'], true);
+        if (($has_list || $action === 'show') && $this->widget_allowed()) {
+            $has_button = $this->has_triage();
+            if ($has_list || $has_button) {
+                $this->include_stylesheet('styles/ai_inbox.css');
+                $this->include_script('scripts/ai_inbox.js');
+            }
+            if ($has_button) {
+                // The contextmenu plugin copies its entries from the toolbar
+                $this->add_button([
+                    'type' => 'link',
+                    'command' => 'plugin.ai_inbox.email',
+                    'class' => 'button ai-inbox-email disabled',
+                    'classact' => 'button ai-inbox-email',
+                    'innerclass' => 'inner',
+                    'label' => 'title',
+                    'title' => 'emailbutton',
+                    'domain' => $this->ID,
+                ], 'toolbar');
+            }
         }
     }
 
@@ -272,10 +298,10 @@ class ai_inbox extends rcube_plugin
                     return false;
                 }
                 $_SESSION['ai_inbox_rules'][$id] = $this->sender_rule($sender); // for Undo
-                return $this->set_sender_rule($sender, $status);
+                return $this->set_rule($sender, $status);
             case 'active':
                 if (isset($_SESSION['ai_inbox_rules'][$id])) {
-                    if (!$this->set_sender_rule($sender, $_SESSION['ai_inbox_rules'][$id])) {
+                    if (!$this->set_rule($sender, $_SESSION['ai_inbox_rules'][$id])) {
                         return false;
                     }
                     unset($_SESSION['ai_inbox_rules'][$id]);
@@ -288,6 +314,9 @@ class ai_inbox extends rcube_plugin
 
     private function set_decision($email, $decision)
     {
+        if (!$email['id']) {
+            return $this->set_example($email, $decision);
+        }
         $db = rcube::get_instance()->get_dbh();
         return (bool) $db->query(
             'UPDATE ai_inbox_emails SET user_decision = ? WHERE id = ? AND ' . $this->owner_condition($db),
@@ -329,7 +358,7 @@ class ai_inbox extends rcube_plugin
     {
         $db = rcube::get_instance()->get_dbh();
         return $db->fetch_assoc($db->limitquery(
-            'SELECT id FROM ai_inbox_items WHERE source_uid = ? AND source_folder = ? AND '
+            'SELECT id, status FROM ai_inbox_items WHERE source_uid = ? AND source_folder = ? AND '
             . $this->owner_condition($db) . ' ORDER BY id DESC',
             0,
             1,
@@ -366,7 +395,7 @@ class ai_inbox extends rcube_plugin
             "SELECT * FROM ai_inbox_emails WHERE uid = ? AND folder = ? AND $owner",
             (string) $item['source_uid'],
             $item['source_folder'] ?: 'INBOX'
-        )) ?: null;
+        )) ?: $this->example_at((string) $item['source_uid'], $item['source_folder'] ?: 'INBOX');
     }
 
     /**
@@ -442,6 +471,360 @@ class ai_inbox extends rcube_plugin
         return $this->gettext(['name' => 'note' . $state, 'vars' => ['sender' => $this->address($email['sender'])]]);
     }
 
+    // --- One email, from the toolbar or context menu
+
+    /**
+     * Ajax action: say what happened to the email that is open or selected,
+     * and let the user decide on it and on similar ones.
+     */
+    public function email_panel()
+    {
+        $output = rcube::get_instance()->output;
+        $status = rcube_utils::get_input_string('_status', rcube_utils::INPUT_POST);
+        $how = rcube_utils::get_input_string('_how', rcube_utils::INPUT_POST);
+        $words = trim(preg_replace('/\s+/u', ' ', rcube_utils::get_input_string('_words', rcube_utils::INPUT_POST, true)));
+        $email = $this->shown_email();
+        $error = $email ? null : $this->gettext('emailnotfound');
+
+        if ($email && $status === 'count') {
+            $rule = $this->similar_rule($email, $how, $words);
+            $output->command('plugin.ai_inbox_counted', ['how' => $how, 'words' => $words, 'text' => $this->count_text($email, $rule)]);
+            $output->send();
+            return;
+        }
+        if ($email && in_array($status, ['track', 'skip'], true)) {
+            $error = $this->decide_similar($email, $status, $how, $words);
+            if ($error === null) {
+                $output->command('plugin.ai_inbox_decided', []);
+                $names = ['track' => 'savedtrack', 'skip' => 'savedskip'];
+                $output->show_message($this->gettext($names[$status]) . ' '
+                    . $this->gettext($this->similar_rule($email, $how, $words) === '' ? 'savedexample' : 'savedrule'), 'confirmation');
+                $output->send();
+                return;
+            }
+        } elseif ($email && $status === 'watch' && $this->can_watch($email['folder'])) {
+            $settings = $this->settings();
+            $settings['folders'] = array_values(array_unique(array_merge($this->watched_folders(), [$email['folder']])));
+            $error = $this->save_settings($settings) ? null : $this->gettext('updatefailed');
+        } elseif ($email && $status === 'unrule') {
+            $error = $this->set_rule(rcube_utils::get_input_string('_rule', rcube_utils::INPUT_POST, true), '') ? null : $this->gettext('updatefailed');
+        }
+
+        if ($error !== null) {
+            $output->show_message($error, 'error');
+        } else {
+            $output->command('plugin.ai_inbox_email', ['title' => $this->gettext('title'), 'html' => $this->render_panel($email)]);
+        }
+        $output->send();
+    }
+
+    /**
+     * The email the request is about, with what the worker stored about it.
+     *
+     * @return array|null Like a row of ai_inbox_emails, but 'id' is null if there is none.
+     *                    Also 'here' => [UID, folder] of where the email is now.
+     */
+    private function shown_email()
+    {
+        $uid = (int) rcube_utils::get_input_string('_uid', rcube_utils::INPUT_POST);
+        $mailbox = rcube_utils::get_input_string('_mbox', rcube_utils::INPUT_POST, true);
+        if (!$uid || $mailbox === '' || !$this->widget_allowed() || !$this->has_triage()) {
+            return null;
+        }
+        $rcube = rcube::get_instance();
+        $storage = $rcube->get_storage();
+        $storage->set_options(['fetch_headers' => 'MESSAGE-ID']);
+        $headers = $storage->get_message_headers($uid, $mailbox, true);
+        if (!$headers) {
+            return null;
+        }
+
+        $folder = rcube_charset::convert($mailbox, 'UTF7-IMAP', RCUBE_CHARSET);
+        $message_id = trim((string) $headers->messageID);
+        if (strpos($message_id, 'mid:') === 0) {
+            $message_id = ''; // Roundcube's placeholder for an email without one
+        }
+        $email = [
+            'id' => null,
+            'uid' => (string) $uid,
+            'folder' => $folder,
+            'subject' => trim(preg_replace('/\s+/u', ' ', (string) $headers->get('subject'))),
+            'sender' => trim(preg_replace('/\s+/u', ' ', (string) $headers->get('from'))),
+            'message_id' => $message_id,
+            'decision' => null,
+            'reason' => null,
+            'priority' => null,
+            'user_decision' => null,
+        ];
+
+        $db = $rcube->get_dbh();
+        $where = 'uid = ? AND folder = ?';
+        $values = [$email['uid'], $folder];
+        if ($message_id !== '' && in_array('message_id', $db->list_cols('ai_inbox_emails'), true)) {
+            $where = "($where) OR message_id = ?"; // it may have been moved since
+            $values[] = $message_id;
+        }
+        $result = $db->query("SELECT * FROM ai_inbox_emails WHERE ($where) AND " . $this->owner_condition($db) . ' ORDER BY id', $values);
+        $found = null;
+        while ($result && ($row = $db->fetch_assoc($result))) {
+            $here = (string) $row['uid'] === $email['uid'] && $row['folder'] === $folder;
+            // Different emails can have the same Message-ID
+            if (!$here && ($this->address($row['sender']) !== $this->address($email['sender'])
+                || $this->squash($row['subject']) !== $this->squash($email['subject']))) {
+                continue;
+            }
+            // Copies have no decision of their own
+            if (!$found || $found['decision'] === 'duplicate') {
+                $found = $row;
+            }
+        }
+        $email = ($found ?: []) + $email;
+        $email['here'] = [(string) $uid, $folder];
+        return $email;
+    }
+
+    /** The latest item made from this email, wherever it was at the time */
+    private function shown_item($email)
+    {
+        return $this->email_item($email) ?: $this->email_item(['uid' => $email['here'][0], 'folder' => $email['here'][1]]);
+    }
+
+    /**
+     * Track or skip an email, and say what else that is for.
+     *
+     * @param string $how 'llm' to let the LLM judge what is similar, or a kind of rule: 'words' or 'sender'
+     *
+     * @return string|null Error message
+     */
+    private function decide_similar($email, $choice, $how, $words)
+    {
+        $rule = $this->similar_rule($email, $how, $words);
+        if ($rule === null) {
+            return $this->gettext('wordsmissing');
+        }
+        $list = $choice === 'track' ? 'always' : 'never';
+        $other = $choice === 'track' ? 'never' : 'always';
+        // "Always" wins over "never", and both win over the LLM
+        if ($choice === 'skip' || $rule === '') {
+            foreach ($this->matching_rules($email, $other) as $text) {
+                if (mb_strtolower($text) !== mb_strtolower($rule)) {
+                    return $this->gettext(['name' => 'rulefirst', 'vars' => ['rule' => $text]]);
+                }
+            }
+        }
+        $rules = array_map('mb_strtolower', $this->settings()[$list] ?? []);
+        if ($rule !== '' && count($rules) >= self::RULES && !in_array(mb_strtolower($rule), $rules, true)) {
+            return $this->gettext('rulesfull');
+        }
+
+        $item = $this->shown_item($email);
+        if ($choice === 'skip') {
+            $done = !$item || $item['status'] !== 'active' || $this->set_status($item['id'], 'cancelled');
+        } elseif ($item) {
+            // Done stays done: only what comes next is to be tracked
+            $done = $item['status'] !== 'cancelled' || $this->set_status($item['id'], 'active');
+        } else {
+            $done = $this->track_email($email);
+        }
+        $done = $done && ($rule === '' || $this->set_rule($rule, $list));
+        return $done && $this->set_decision($email, $choice) ? null : $this->gettext('updatefailed');
+    }
+
+    /**
+     * @return string|null The rule, '' to let the LLM judge, or null if the subject doesn't have the words
+     */
+    private function similar_rule($email, $how, $words)
+    {
+        $sender = $this->address($email['sender']);
+        if ($sender === '' || strpos($sender, '|') !== false) {
+            $how = 'llm'; // the only one offered
+        }
+        if ($how === 'sender') {
+            return $sender;
+        }
+        if ($how === 'words') {
+            return $words !== '' && $this->rule_matches("$sender | $words", $email) ? "$sender | $words" : null;
+        }
+        return '';
+    }
+
+    /** As the worker does it */
+    private function rule_matches($rule, $email)
+    {
+        $sender = mb_strtolower((string) $email['sender']);
+        $subject = mb_strtolower((string) $email['subject']);
+        $parts = array_map('trim', explode('|', mb_strtolower($rule), 2));
+        if (count($parts) === 1) {
+            return $parts[0] !== '' && (strpos($sender, $parts[0]) !== false || strpos($subject, $parts[0]) !== false);
+        }
+        return $parts[0] !== '' && $parts[1] !== '' && strpos($sender, $parts[0]) !== false && strpos($subject, $parts[1]) !== false;
+    }
+
+    /** @param string $list 'always' or 'never' */
+    private function matching_rules($email, $list)
+    {
+        return array_values(array_filter($this->settings()[$list] ?? [], function ($rule) use ($email) {
+            return $this->rule_matches($rule, $email);
+        }));
+    }
+
+    /** How many of the latest emails a rule would have been for */
+    private function count_text($email, $rule)
+    {
+        if ($rule === null) {
+            return $this->gettext('wordsmissing');
+        }
+        if ($rule === '') {
+            return '';
+        }
+        $db = rcube::get_instance()->get_dbh();
+        $result = $db->query("SELECT sender, subject FROM ai_inbox_emails WHERE (decision IS NULL OR decision <> 'duplicate')
+            AND processed_at > " . $db->now(-86400 * self::SKIPPED_DAYS) . ' AND ' . $this->owner_condition($db));
+        $count = 0;
+        while ($result && ($row = $db->fetch_assoc($result))) {
+            $count += $this->rule_matches($rule, $row) ? 1 : 0;
+        }
+        return $this->gettext(['name' => 'rulecount', 'vars' => ['n' => $count, 'days' => self::SKIPPED_DAYS]]);
+    }
+
+    /** Decisions the worker can't find in its table, newest first */
+    private function examples()
+    {
+        return (array) (rcube::get_instance()->user->get_prefs()['ai_inbox_examples'] ?? []);
+    }
+
+    private function is_example($example, $email)
+    {
+        return $example['message_id'] !== '' && $email['message_id'] !== ''
+            ? $example['message_id'] === $email['message_id']
+            : [$example['uid'], $example['folder']] === $email['here'];
+    }
+
+    /** @return array|null Like a row of ai_inbox_emails, without 'id' */
+    private function example_at($uid, $folder)
+    {
+        foreach ($this->examples() as $example) {
+            if ($example['uid'] === $uid && $example['folder'] === $folder) {
+                return $example + ['id' => null, 'user_decision' => $example['decision'], 'here' => [$uid, $folder]];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Save a decision about an email without a row. It can't be given one: the
+     * worker continues after the latest one in a folder, and would miss any
+     * emails before it.
+     */
+    private function set_example($email, $decision)
+    {
+        $examples = array_filter($this->examples(), function ($example) use ($email) {
+            return !$this->is_example($example, $email);
+        });
+        if ($decision) {
+            array_unshift($examples, [
+                'decision' => $decision,
+                'sender' => $email['sender'],
+                'subject' => $email['subject'],
+                'message_id' => $email['message_id'],
+                'uid' => $email['here'][0],
+                'folder' => $email['here'][1],
+            ]);
+        }
+        return rcube::get_instance()->user->save_prefs(['ai_inbox_examples' => array_slice($examples, 0, self::EXAMPLES)], true);
+    }
+
+    /** What happened to the email so far, and why */
+    private function email_history($email)
+    {
+        $item = $this->shown_item($email);
+        if ($item && $item['status'] !== 'cancelled') {
+            return $this->gettext($item['status'] === 'active' ? 'historylisted' : 'historydone');
+        }
+        $choice = $email['user_decision'];
+        foreach ($email['id'] ? [] : $this->examples() as $example) {
+            if ($this->is_example($example, $email)) {
+                $choice = $example['decision'];
+            }
+        }
+        if ($choice) {
+            return $this->gettext($choice === 'track' ? 'historyyoutrack' : 'historyyouskip');
+        }
+        if (!$email['id']) {
+            return $this->gettext(in_array($email['folder'], $this->watched_folders(), true) ? 'historynone' : 'historyunwatched');
+        }
+        $names = ['track' => 'historytrack', 'skip' => 'historyskip', 'review' => 'historyreview'];
+        $text = $this->gettext($names[$email['decision']] ?? 'historychecked');
+        return trim((string) $email['reason']) !== '' ? $text . ': ' . $email['reason'] : $text;
+    }
+
+    /**
+     * Part of the subject that similar emails may share: the longest one
+     * without numbers and tags, which tend to differ.
+     */
+    private function suggest_words($subject)
+    {
+        $best = '';
+        foreach (preg_split('/\[[^\]]*\]|[|:()]|\S*\d\S*/u', $subject) ?: [] as $part) {
+            $part = trim($part, " \t-#,.");
+            if (mb_strlen($part) > max(3, mb_strlen($best))) {
+                $best = $part;
+            }
+        }
+        return $best;
+    }
+
+    private function render_panel($email)
+    {
+        $subject = $email['subject'] !== '' && $email['subject'] !== null ? $email['subject'] : rcube::get_instance()->gettext('nosubject');
+        $html = html::div(['class' => 'ai-inbox-panel-subject'], $this->esc($subject));
+
+        $history = $this->esc($this->email_history($email));
+        if (!$email['id'] && !in_array($email['folder'], $this->watched_folders(), true) && $this->can_watch($email['folder'])) {
+            $history .= ' ' . $this->panel_button('watchfolder', ['data-do' => 'watch'], $email['folder']);
+        }
+        $html .= html::p('ai-inbox-panel-history', $history);
+        foreach (['always', 'never'] as $list) {
+            foreach ($this->matching_rules($email, $list) as $rule) {
+                $html .= html::p('ai-inbox-panel-rule', $this->label('matches' . $list, ['rule' => $rule]) . ' '
+                    . $this->panel_button('removerule', ['data-do' => 'unrule', 'data-rule' => $rule], $rule));
+            }
+        }
+
+        $html .= $this->radios('choice', 'choicelegend', [
+            'track' => $this->label('choicetrack'),
+            'skip' => $this->label('choiceskip'),
+        ]);
+        $sender = $this->address($email['sender']);
+        $options = ['llm' => $this->label('similarllm')];
+        if ($sender !== '' && strpos($sender, '|') === false) {
+            $input = new html_inputfield(['name' => 'words', 'type' => 'text', 'maxlength' => 200, 'aria-label' => $this->gettext('similarwordslabel')]);
+            $options['words'] = $this->label('similarwords', ['sender' => $sender]);
+            $options['sender'] = $this->label('similarsender', ['sender' => $sender]);
+        }
+        $html .= $this->radios('how', 'similarlegend', $options, isset($input) ? ['words' => $input->show($this->suggest_words($subject))] : []);
+        return $html . html::p(['class' => 'ai-inbox-panel-count', 'role' => 'status'], '');
+    }
+
+    /** @param array $after HTML to show below some of the options */
+    private function radios($name, $legend, $options, $after = [])
+    {
+        $html = html::tag('legend', null, $this->label($legend));
+        foreach ($options as $value => $label) {
+            $attrs = ['type' => 'radio', 'name' => $name, 'value' => $value];
+            if ($value === key($options)) {
+                $attrs['checked'] = 'checked';
+            }
+            $html .= html::label(null, html::tag('input', $attrs) . ' ' . $label) . ($after[$value] ?? '');
+        }
+        return html::tag('fieldset', null, $html);
+    }
+
+    private function panel_button($label, $attrs, $of)
+    {
+        return html::tag('button', $attrs + ['type' => 'button', 'aria-label' => $this->gettext($label) . ': ' . $of], $this->label($label));
+    }
+
     // --- Preferences
 
     /**
@@ -450,6 +833,21 @@ class ai_inbox extends rcube_plugin
     private function settings()
     {
         return (array) (rcube::get_instance()->user->get_prefs()['ai_inbox_settings'] ?? []);
+    }
+
+    private function save_settings($settings)
+    {
+        return rcube::get_instance()->user->save_prefs(['ai_inbox_settings' => $settings], true);
+    }
+
+    private function watched_folders()
+    {
+        return $this->settings()['folders'] ?? $this->scanned_folders();
+    }
+
+    private function can_watch($folder)
+    {
+        return in_array($folder, $this->watchable_folders(), true);
     }
 
     /** @return string 'always', 'never' or '' */
@@ -464,19 +862,23 @@ class ai_inbox extends rcube_plugin
         return '';
     }
 
-    private function set_sender_rule($sender, $rule)
+    /**
+     * @param string $text What the rule looks for, such as a sender
+     * @param string $rule 'always', 'never', or '' to remove it
+     */
+    private function set_rule($text, $rule)
     {
         $settings = $this->settings();
         foreach (['always', 'never'] as $list) {
-            $rules = array_filter($settings[$list] ?? [], function ($text) use ($sender) {
-                return strtolower($text) !== $sender;
+            $rules = array_filter($settings[$list] ?? [], function ($other) use ($text) {
+                return mb_strtolower($other) !== mb_strtolower($text);
             });
             if ($list === $rule) {
-                $rules[] = $sender;
+                $rules[] = $text;
             }
             $settings[$list] = array_values($rules);
         }
-        return rcube::get_instance()->user->save_prefs(['ai_inbox_settings' => $settings], true);
+        return $this->save_settings($settings);
     }
 
     public function preferences_section($args)
@@ -502,7 +904,7 @@ class ai_inbox extends rcube_plugin
         $args['blocks']['folders'] = ['name' => $this->label('watchedfolders'), 'options' => [
             'help' => ['content' => $this->help('foldershelp')],
         ]];
-        $watched = $settings['folders'] ?? $this->scanned_folders();
+        $watched = $this->watched_folders();
         foreach ($this->watchable_folders() as $i => $folder) {
             $id = "ai-inbox-folder-$i";
             $checkbox = new html_checkbox(['name' => '_ai_inbox_folders[]', 'id' => $id, 'value' => $folder]);
@@ -568,7 +970,7 @@ class ai_inbox extends rcube_plugin
         foreach (['always', 'never'] as $name) {
             // Allow HTML, or Roundcube would drop addresses in angle brackets
             $lines = preg_split('/\R/u', rcube_utils::get_input_string("_ai_inbox_$name", rcube_utils::INPUT_POST, true)) ?: [];
-            $settings[$name] = array_slice(array_values(array_unique(array_filter(array_map('trim', $lines), 'strlen'))), 0, 200);
+            $settings[$name] = array_slice(array_values(array_unique(array_filter(array_map('trim', $lines), 'strlen'))), 0, self::RULES);
         }
         $text = trim(rcube_utils::get_input_string('_ai_inbox_instructions', rcube_utils::INPUT_POST, true));
         $settings['instructions'] = mb_substr($text, 0, 2000);
@@ -736,7 +1138,7 @@ class ai_inbox extends rcube_plugin
             "SELECT * FROM ai_inbox_emails WHERE uid = ? AND folder = ? AND $owner",
             (string) $uid,
             $stored_folder
-        ));
+        )) ?: $this->example_at((string) $uid, $stored_folder);
         if (!$email) {
             return null;
         }
